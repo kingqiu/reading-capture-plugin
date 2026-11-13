@@ -261,7 +261,8 @@ class DeleteLibraryFilesModal extends Modal {
     const content = this.contentEl;
     content.empty();
     content.addClass("reading-capture-delete-modal");
-    content.createEl("h2", { text: this.plan.mode === "group" ? "删除整组文章及阅读记录？" : "删除这个文件？" });
+    content.createEl("h2", { text: this.plan.mode === "group" ? this.plan.hiddenCount ? "删除可见版本及阅读记录？" : "删除整组文章及阅读记录？" : "删除这个文件？" });
+    if (this.plan.hiddenCount) content.createEl("p", { text: `本组另有 ${this.plan.hiddenCount} 个隐藏文件及其记录，不在删除范围内。` });
     content.createEl("p", { text: this.plan.title });
     content.createEl("p", { text: `将移入库内回收站（.trash）：${this.plan.sourcePaths.length} 个文章文件、${this.plan.recordPaths.length} 个阅读记录。` });
     const list = content.createEl("ul", { cls: "reading-capture-delete-file-list" });
@@ -936,6 +937,10 @@ class ReadingCaptureSettingTab extends PluginSettingTab {
           })
       );
 
+    new Setting(containerEl)
+      .setName("已隐藏文件")
+      .setDesc("管理从知见录隐藏的文件。支持搜索、逐项和批量恢复，原文及阅读记录始终保留。")
+      .addButton(button => button.setButtonText("管理隐藏文件").onClick(() => this.plugin.openLibraryVisibility()));
     containerEl.createEl("h3", { text: "创作工作流" });
     new Setting(containerEl)
       .setName("创作项目目录")
@@ -3791,7 +3796,16 @@ class ReadingCaptureLibraryView extends ItemView {
   }
 
   async reload() {
+    if (this.curationReloadPromise) return this.curationReloadPromise;
+    this.curationReloadPromise = this.reloadLibraryContents();
+    try { return await this.curationReloadPromise; } finally { this.curationReloadPromise = null; }
+  }
+
+  async reloadLibraryContents() {
     this.isLoading = true;
+    this.curationError = "";
+    try { await this.plugin.libraryCuration?.reload(); }
+    catch (error) { this.groups = []; this.curationError = error.message; this.isLoading = false; await this.render(); return; }
     if (!this.groups.length) {
       const snapshot = this.plugin.getArticleLibrarySnapshot();
       if (snapshot.length) {
@@ -3806,6 +3820,9 @@ class ReadingCaptureLibraryView extends ItemView {
       if (this.selectedGroupId && !this.groups.find((group) => group.id === this.selectedGroupId)) {
         this.selectedGroupId = this.groups.length ? this.groups[0].id : "";
       }
+    } catch (error) {
+      this.curationError = error.message || String(error);
+      if (this.plugin.libraryCuration?.error) this.groups = [];
     } finally {
       this.isLoading = false;
       await this.render();
@@ -3818,6 +3835,8 @@ class ReadingCaptureLibraryView extends ItemView {
     this.libraryResizeObserver?.disconnect();
     container.empty();
     container.addClass("reading-capture-library");
+    const visible = this.visibleGroups();
+    if (!visible.some(group => group.id === this.selectedGroupId)) this.selectedGroupId = visible[0]?.id || "";
 
     const shell = container.createDiv({ cls: "reading-capture-library-shell" });
     const workspace = shell.createDiv({ cls: "reading-capture-library-workspace" });
@@ -4051,6 +4070,7 @@ class ReadingCaptureLibraryView extends ItemView {
     const count = (predicate) => groups.filter(predicate).length;
     return [
       ["all", "全部", groups.length],
+      ["favorite", "已收藏", count(group => group.favorite === true)],
       ["annotated", "有标注", count((group) => group.stats.annotationCount > 0)],
       ["unannotated", "无标注", count((group) => group.stats.annotationCount <= 0)],
       ["topic", "有灵感", count((group) => group.stats.topicCount > 0)],
@@ -4083,6 +4103,7 @@ class ReadingCaptureLibraryView extends ItemView {
     const query = String(this.query || "").trim().toLowerCase();
     const groups = this.groups.filter((group) => {
       if (this.sourceFilter !== "all" && group.sourceLabel !== this.sourceFilter) return false;
+      if (this.stateFilter === "favorite" && !group.favorite) return false;
       if (this.stateFilter === "annotated" && group.stats.annotationCount <= 0) return false;
       if (this.stateFilter === "unannotated" && group.stats.annotationCount > 0) return false;
       if (this.stateFilter === "topic" && group.stats.topicCount <= 0) return false;
@@ -4155,13 +4176,17 @@ class ReadingCaptureLibraryView extends ItemView {
 
   renderList(list) {
     list.empty();
+    if (this.curationError) {
+      list.createDiv({ cls: "reading-capture-library-empty", text: `隐藏/收藏状态读取失败：${this.curationError}。请检查同步后重新扫描；已有选择不会被清空。`, attr: { role: "alert" } });
+      return;
+    }
     const groups = this.visibleGroups();
     if (this.isLoading && !groups.length) {
       list.createDiv({ cls: "reading-capture-library-empty", text: "正在整理知见录，请稍等。" });
       return;
     }
     if (!groups.length) {
-      list.createDiv({ cls: "reading-capture-library-empty", text: this.plugin.articleLibraryEmptyMessage() });
+      list.createDiv({ cls: "reading-capture-library-empty", text: this.stateFilter === "favorite" ? "当前筛选下没有已收藏的文章。点击卡片右上角星形即可收藏。" : this.plugin.articleLibraryEmptyMessage() });
       return;
     }
     for (const group of groups) {
@@ -4177,6 +4202,7 @@ class ReadingCaptureLibraryView extends ItemView {
         this.render();
       });
       card.addEventListener("keydown", (event) => {
+        if (event.target !== card) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         this.selectedGroupId = group.id;
@@ -4184,13 +4210,35 @@ class ReadingCaptureLibraryView extends ItemView {
       });
 
       const top = card.createDiv({ cls: "reading-capture-library-card-top" });
+      card.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        const menu = new Menu();
+        menu.addItem(item => item.setTitle("隐藏文件…").setIcon("eye-off").onClick(() => this.plugin.openLibraryVisibility(group)));
+        menu.showAtMouseEvent(event);
+      });
       const meta = top.createDiv({ cls: "reading-capture-library-card-meta" });
       meta.createEl("span", { text: group.sourceLabel });
       meta.createEl("span", { text: group.dateLabel });
       meta.createEl("span", { text: group.groupType === "single-file" ? "单文件" : "文章组" });
-      top.createEl("span", {
+      const cardActions = top.createDiv({ cls: "rc-library-card-actions" });
+      cardActions.createEl("span", {
         cls: `reading-capture-library-status-pill ${statusClass}`,
         text: this.workflowStatusLabel(status),
+      });
+      const favorite = cardActions.createEl("button", { cls: "rc-library-favorite", attr: {
+        "aria-label": group.favorite ? "取消收藏" : "收藏文章", "aria-pressed": String(!!group.favorite),
+        title: group.favorite ? "取消收藏" : "收藏文章",
+      } });
+      favorite.toggleClass("is-favorite", !!group.favorite);
+      setIcon(favorite, "star");
+      favorite.disabled = this.isLoading;
+      favorite.addEventListener("click", async event => {
+        event.stopPropagation();
+        if (favorite.disabled) return;
+        favorite.disabled = true;
+        try { await this.plugin.setLibraryFavorite(group.id, !group.favorite); }
+        catch (error) { new Notice(`收藏未能保存：${error.message || error}`); }
+        finally { favorite.disabled = false; }
       });
       card.createEl("h2", { text: group.title });
       if (group.snippet) card.createEl("p", { text: group.snippet });
@@ -4233,7 +4281,7 @@ class ReadingCaptureLibraryView extends ItemView {
     metaRow.createEl("div", { cls: "reading-capture-library-detail-kicker", text: `${String(selected.sourceLabel || "").toUpperCase()} / ${selected.dateLabel}` });
     const deleteGroup = metaRow.createEl("button", {
       cls: "reading-capture-library-delete-group reading-capture-library-delete",
-      attr: { "aria-label": "删除整组文章及所有阅读记录", title: "删除整组文章及所有阅读记录" },
+      attr: { "aria-label": selected.hiddenCount ? "删除可见版本及阅读记录" : "删除整组文章及所有阅读记录", title: selected.hiddenCount ? "删除可见版本及阅读记录（隐藏文件保留）" : "删除整组文章及所有阅读记录" },
     });
     setIcon(deleteGroup, "trash-2");
     deleteGroup.disabled = this.isLoading;
@@ -5493,6 +5541,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   async onload() {
     try {
       await this.loadSettings();
+      await this.initializeLibraryCuration();
       this.initializeAppearance();
       await this.writeDiagnosticEvent("info", "plugin-load-start", this.getRuntimeInfo());
       this.registerGlobalErrorHandlers();
@@ -5684,9 +5733,97 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   onunload() {
+    this.curationUnloaded = true;
+    clearTimeout(this.curationSyncTimer);
     this.stopLocalSkillRunnerWatchdog();
     if (this.localSkillRunnerProcess && typeof this.localSkillRunnerProcess.unref === "function") this.localSkillRunnerProcess.unref();
     this.localSkillRunnerProcess = null;
+  }
+
+  async initializeLibraryCuration() {
+    const { LibraryCuration, STATE_ROOT } = require("./library-curation");
+    this.libraryCuration = new LibraryCuration(this.app.vault.adapter);
+    try { await this.libraryCuration.reload(); }
+    catch (error) { new Notice(`隐藏/收藏状态暂不可用：${error.message}`); }
+    this.rememberLibraryGroups(this.collectArticleLibraryGroups());
+    const sync = () => {
+      clearTimeout(this.curationSyncTimer);
+      this.curationSyncTimer = setTimeout(async () => {
+        if (this.curationUnloaded) return;
+        try {
+          if (await this.libraryCuration.reload()) await this.refreshLibraryCurationViews();
+        } catch (error) { new Notice(`隐藏/收藏同步失败：${error.message}`); }
+      }, 500);
+    };
+    for (const event of ["create", "modify", "delete"]) this.registerEvent(this.app.vault.on(event, file => {
+      if (file.path.startsWith(STATE_ROOT + "/")) sync();
+    }));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (oldPath.startsWith(STATE_ROOT + "/") || file.path.startsWith(STATE_ROOT + "/")) { sync(); return; }
+      const under = path => path === oldPath || path.startsWith(oldPath + "/");
+      const paths = new Set((this.libraryFullGroups || []).flatMap(group => group.files.map(file => file.path)).filter(under));
+      for (const tracked of this.libraryCuration.files.values()) if (under(tracked.path)) paths.add(tracked.path);
+      if (!paths.size) return;
+      this.libraryCuration.move(oldPath, file.path, [...paths], this.libraryFullGroups || [])
+        .then(() => this.refreshLibraryCurationViews())
+        .catch(error => new Notice(`文件已移动，但隐藏/收藏状态迁移失败：${error.message}`));
+    }));
+    this.registerInterval(setInterval(sync, 10000));
+  }
+
+  rememberLibraryGroups(groups) {
+    // Obsidian mutates TFile.path in place on rename. Keep the old paths for identity migration.
+    this.libraryFullGroups = groups.map(group => ({ ...group, files: group.files.map(file => ({ path: file.path })) }));
+  }
+
+  visibleLibraryGroup(group) {
+    const files = group.files.filter(file => !this.libraryCuration?.hidden(file.path));
+    return { ...group, files, favorite: this.libraryCuration?.favorite(group) || false,
+      hiddenCount: group.files.length - files.length,
+      groupPath: group.groupType === "single-file" && !files.some(file => file.path === group.groupPath)
+        ? files[0]?.path || group.groupPath : group.groupPath };
+  }
+
+  openLibraryVisibility(group = null) {
+    const { LibraryVisibilityModal } = require("./library-curation-ui");
+    new LibraryVisibilityModal(this.app, this, group).open();
+  }
+
+  async setLibraryHidden(paths, hidden, groupId) {
+    if (hidden) {
+      const group = this.collectArticleLibraryGroups().find(group => group.id === groupId);
+      if (!group || paths.some(path => !group.files.some(file => file.path === path))) throw Error("文章组已变化，请重新选择要隐藏的文件。");
+    }
+    await this.libraryCuration.setHidden(paths, hidden);
+    await this.refreshLibraryCurationViews();
+  }
+
+  async setLibraryFavorite(groupId, value) {
+    const group = this.collectArticleLibraryGroups().find(group => group.id === groupId);
+    if (!group) throw Error("文章组已变化，请重新扫描。");
+    await this.libraryCuration.setFavorite(group, value);
+    await this.refreshLibraryCurationViews();
+  }
+
+  async refreshLibraryCurationViews() {
+    if (this.curationRefreshPromise) { this.curationRefreshAgain = true; return this.curationRefreshPromise; }
+    this.curationRefreshPromise = (async () => {
+      do {
+        this.curationRefreshAgain = false;
+        if (this.curationUnloaded) return;
+        this.articleLibrarySnapshot = [];
+        const groups = await this.buildArticleLibraryGroups();
+        for (const leaf of this.app.workspace.getLeavesOfType(ARTICLE_LIBRARY_VIEW_TYPE)) {
+          // Obsidian can keep background tabs as deferred placeholder views.
+          // They load the current snapshot when opened and cannot render yet.
+          if (typeof leaf.view.render !== "function") continue;
+          leaf.view.groups = groups;
+          leaf.view.curationError = "";
+          await leaf.view.render();
+        }
+      } while (this.curationRefreshAgain);
+    })();
+    try { await this.curationRefreshPromise; } finally { this.curationRefreshPromise = null; }
   }
 
   initializeAppearance() {
@@ -9116,6 +9253,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
 
   isExcludedLibraryPath(filePath) {
     const normalized = normalizeVaultPath(filePath);
+    if (normalized === "Reading Capture/library-state" || normalized.startsWith("Reading Capture/library-state/")) return true;
     return this.getArticleLibraryExcludeRoots().some((root) => normalized === root || normalized.startsWith(`${root}/`));
   }
 
@@ -9236,11 +9374,17 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   async buildArticleLibraryGroups() {
+    await this.libraryCuration?.reload();
+    const fullGroups = this.collectArticleLibraryGroups();
+    await this.libraryCuration?.reconcile(fullGroups);
+    this.rememberLibraryGroups(fullGroups);
     const index = await this.loadIndex();
     const groups = [];
     const currentCache = this.normalizeArticleLibraryCache(this.articleLibraryCache);
     const nextCache = { version: ARTICLE_LIBRARY_CACHE_VERSION, groups: {} };
-    for (const group of this.collectArticleLibraryGroups()) {
+    for (const full of fullGroups) {
+      const group = this.visibleLibraryGroup(full);
+      if (!group.files.length) continue;
       group.files.sort((left, right) => left.path.localeCompare(right.path));
       group.versions = group.files
         .map((file) => ({
@@ -9321,11 +9465,14 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   async prepareLibraryDeletion(groupId, sourcePath = "") {
-    const group = this.collectArticleLibraryGroups().find(item => item.id === groupId);
+    await this.libraryCuration?.reload();
+    const full = this.collectArticleLibraryGroups().find(item => item.id === groupId);
+    const group = full && this.visibleLibraryGroup(full);
     if (!group || (sourcePath && !group.files.some(file => file.path === sourcePath))) {
       throw new Error("文章组已变化，请重新扫描后再操作。");
     }
     const sourcePaths = group.files.map(file => file.path).filter(path => !sourcePath || path === sourcePath).sort();
+    if (!sourcePaths.length) throw new Error("没有可删除的可见版本；隐藏文件保留。");
     const sources = new Set(sourcePaths);
     const { index, bySource, records } = await this.libraryReadingAssociations();
     const recordPaths = [...new Set(sourcePaths.flatMap(path => [...(bySource.get(path) || [])]))].sort();
@@ -9349,11 +9496,12 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     });
     const relatedIndex = Object.fromEntries(sourcePaths.map(path => [path, index.sources[path] || null]));
     const signature = crypto.createHash("sha256").update(JSON.stringify({
-      groupPaths: group.files.map(file => file.path).sort(), files, relatedIndex,
+      groupPaths: group.files.map(file => file.path).sort(), hiddenCount: group.hiddenCount, files, relatedIndex,
       records: recordPaths.map(path => [path, records.get(path).text]),
     })).digest("hex");
     return {
       mode: sourcePath ? "file" : "group", groupId, sourcePath, sourcePaths, recordPaths, files, signature,
+      hiddenCount: group.hiddenCount,
       title: sourcePath ? sourcePath.split("/").pop() : group.groupPath,
     };
   }
@@ -9394,7 +9542,11 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   getArticleLibrarySnapshot() {
-    return Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [];
+    if (this.libraryCuration && (!this.libraryCuration.loaded || this.libraryCuration.error)) return [];
+    return (Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [])
+      // A snapshot with any newly hidden member has stale title/summary/stats: wait for a fresh scan.
+      .filter(group => !group.files.some(file => this.libraryCuration?.hidden(file.path)))
+      .map(group => ({ ...group, favorite: this.libraryCuration ? this.libraryCuration.favorite(group) : !!group.favorite }));
   }
 
   serializeArticleLibraryGroups(groups) {
@@ -9404,6 +9556,8 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       groupPath: group.groupPath,
       sourceRoot: group.sourceRoot,
       sourceLabel: group.sourceLabel,
+      favorite: !!group.favorite,
+      hiddenCount: group.hiddenCount || 0,
       title: group.title,
       snippet: group.snippet,
       dateLabel: group.dateLabel,

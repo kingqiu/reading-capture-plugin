@@ -83,6 +83,9 @@ function loadPluginClass(options = {}) {
     ...(options.dirname ? { __dirname: options.dirname } : {}),
   };
   vm.runInNewContext(code, sandbox, { filename: "main.js" });
+  // Legacy unit fixtures omit the vault event/adapter lifecycle. The actual lifecycle and
+  // durable state are covered by library-curation tests and the isolated Obsidian checks.
+  sandbox.module.exports.prototype.initializeLibraryCuration = async () => {};
   return sandbox.module.exports;
 }
 

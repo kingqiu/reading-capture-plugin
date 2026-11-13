@@ -6151,3 +6151,45 @@ button.reading-capture-visual-source-picker .reading-capture-creation-source-row
   border-color: var(--rc-accent);
   color: var(--rc-accent);
 }
+
+/* Personal library choices: one quiet star, secondary actions in the context menu. */
+.reading-capture-library .reading-capture-library-card-top { flex-wrap: nowrap; align-items: flex-start; }
+.reading-capture-library .reading-capture-library-card-meta { flex: 1 1 0; min-width: 0; }
+.rc-library-card-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; margin-left: auto; }
+.reading-capture-library .rc-library-card-actions .reading-capture-library-status-pill { margin: 0; }
+.reading-capture-library.rc-plugin-theme button.rc-library-favorite {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 30px; width: 30px; min-width: 30px; height: 30px; padding: 0;
+  background: transparent !important; border: 1px solid transparent !important;
+  border-radius: 7px; color: var(--rc-ink-muted) !important; box-shadow: none;
+}
+.reading-capture-library button.rc-library-favorite svg { width: 17px; height: 17px; stroke-width: 1.7px; }
+.reading-capture-library.rc-plugin-theme button.rc-library-favorite:hover:not(:disabled) { background: var(--rc-selection) !important; color: var(--rc-accent) !important; }
+.reading-capture-library.rc-plugin-theme button.rc-library-favorite.is-favorite { color: var(--rc-accent) !important; }
+.reading-capture-library button.rc-library-favorite.is-favorite svg { fill: currentColor; }
+.reading-capture-library button.rc-library-favorite:disabled { opacity: 0.45; }
+.reading-capture-curation-modal { display: flex; flex-direction: column; gap: 12px; max-height: 78vh; }
+.reading-capture-curation-modal > :is(h2,p) { margin: 0; }
+.reading-capture-curation-modal > input { width: 100%; }
+.rc-curation-description { color: var(--rc-ink-muted, var(--text-muted)); line-height: 1.65; }
+.rc-curation-file-list { min-height: 80px; max-height: 48vh; overflow-y: auto; }
+.rc-curation-file-row { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--rc-border, var(--background-modifier-border)); }
+.rc-curation-file-row label { display: flex; flex: 1; align-items: flex-start; gap: 10px; min-width: 0; cursor: pointer; }
+.rc-curation-file-row input[type="checkbox"] { flex: 0 0 auto; margin-top: 4px; }
+/* Keep checked state visible when the shared input background overrides Obsidian's default. */
+.reading-capture-modal-shell.rc-plugin-theme .reading-capture-curation-modal input[type="checkbox"]:checked {
+  background-color: var(--rc-accent); border-color: var(--rc-accent);
+  --checkbox-marker-color: var(--rc-on-accent);
+}
+.reading-capture-modal-shell.rc-plugin-theme .reading-capture-curation-modal input[type="checkbox"]:checked:hover {
+  background-color: var(--rc-accent-hover); border-color: var(--rc-accent-hover);
+}
+.reading-capture-modal-shell.rc-plugin-theme .reading-capture-curation-modal input[type="checkbox"]:checked::after {
+  background-color: var(--rc-on-accent);
+}
+.rc-curation-file-row label > div { min-width: 0; }
+.rc-curation-file-row :is(strong,small) { display: block; overflow-wrap: anywhere; }
+.rc-curation-file-row small { color: var(--rc-ink-muted, var(--text-muted)); font-size: 12px; margin-top: 4px; }
+.rc-curation-file-row .rc-curation-reason { color: var(--text-warning, var(--text-muted)); }
+.rc-curation-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
+.rc-curation-actions > :first-child { margin-right: auto; }

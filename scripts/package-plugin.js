@@ -68,7 +68,15 @@ function buildBundledMain() {
     entryPoints: [path.join(pluginDir, "html-preview.js")], bundle: true, write: false,
     platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],
   }).outputFiles[0].text;
-  return main
+  let integratedMain = main;
+  for (const moduleName of ["library-curation", "library-curation-ui"]) {
+    const bundled = require("esbuild").buildSync({
+      entryPoints: [path.join(pluginDir, `${moduleName}.js`)], bundle: true, write: false,
+      platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],
+    }).outputFiles[0].text;
+    integratedMain = integratedMain.replace(`require("./${moduleName}")`, () => `(() => { const module = { exports: {} };\n${bundled}\nreturn module.exports; })()`);
+  }
+  return integratedMain
     .replace('require("./html-preview")', () => `(() => { const module = { exports: {} };\n${htmlPreview}\nreturn module.exports; })()`)
     .replace(coreRequireLine, bundledCore)
     .replace(creationWorkflowRequireLine, bundledCreationWorkflow)

@@ -27,7 +27,7 @@ const sandbox = {
   },
 };
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../plugin/main.js"), "utf8")
-  + "\nmodule.exports.DeleteModal = DeleteLibraryFilesModal;", sandbox);
+  + "\nmodule.exports.DeleteModal = DeleteLibraryFilesModal; module.exports.LibraryView = ReadingCaptureLibraryView;", sandbox);
 const Plugin = sandbox.module.exports;
 
 function fixture(paths = ["Articles/story/article.md", "Articles/story/article.pdf"]) {
@@ -168,4 +168,5 @@ async function run() {
   });
   console.log(`${count} library deletion tests passed`);
 }
-run().catch(error => { console.error(error); process.exitCode = 1; });
+if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { fixture, Plugin };
