@@ -4219,7 +4219,7 @@ class ReadingCaptureLibraryView extends ItemView {
       const meta = top.createDiv({ cls: "reading-capture-library-card-meta" });
       meta.createEl("span", { text: group.sourceLabel });
       meta.createEl("span", { text: group.dateLabel });
-      meta.createEl("span", { text: group.groupType === "single-file" ? "单文件" : "文章组" });
+      meta.createEl("span", { text: group.groupType === "single-file" ? "单篇" : "文章组" });
       const cardActions = top.createDiv({ cls: "rc-library-card-actions" });
       cardActions.createEl("span", {
         cls: `reading-capture-library-status-pill ${statusClass}`,
