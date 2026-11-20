@@ -9264,7 +9264,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (ext === ".pdf") return 90;
     if (name === "article_zh_enriched") return 1;
     if (name.includes("zh_enriched") || name.includes("enriched")) return 2;
-    if (name === "article_zh") return 3;
+    if (name === "article_zh" || /^zh(?:-|$)/.test(this.articleVersionLocale(fileName))) return 3;
     if (name.endsWith("_zh") || name.includes("_zh_")) return 4;
     if (name === "translation" || name.includes("translation")) return 5;
     if (name === "article") return 6;
@@ -9277,12 +9277,12 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (ext === ".html" || ext === ".htm") return "HTML";
     if (ext === ".pdf") {
       if (name.includes("zh_enriched") || name.includes("enriched")) return "扩展 PDF";
-      if (name === "article_zh" || name.endsWith("_zh") || name.includes("_zh_") || name.includes("translation")) return "中文 PDF";
+      if (name === "article_zh" || name.endsWith("_zh") || name.includes("_zh_") || name.includes("translation") || /^zh(?:-|$)/.test(this.articleVersionLocale(fileName))) return "中文 PDF";
       if (name === "article") return "原文 PDF";
       return "PDF";
     }
     if (name.includes("zh_enriched") || name.includes("enriched")) return "扩展版";
-    if (name === "article_zh" || name.endsWith("_zh") || name.includes("_zh_") || name.includes("translation")) return "中文版";
+    if (name === "article_zh" || name.endsWith("_zh") || name.includes("_zh_") || name.includes("translation") || /^zh(?:-|$)/.test(this.articleVersionLocale(fileName))) return "中文版";
     if (name === "article") return "原文";
     return "Markdown";
   }
@@ -9293,9 +9293,16 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     return markdownFiles.every((file) => this.isCanonicalArticleVersionName(file.name));
   }
 
+  articleVersionLocale(fileName) {
+    const name = basename(fileName, extname(fileName)).toLowerCase();
+    // Only a language, optional script and region; never arbitrary dot suffixes
+    // such as article.notes.md or article.en.readme.md.
+    return /^article\.([a-z]{2}(?:-[a-z]{4})?(?:-(?:[a-z]{2}|\d{3}))?)$/.exec(name)?.[1] || "";
+  }
+
   isCanonicalArticleVersionName(fileName) {
     const name = basename(fileName, extname(fileName)).toLowerCase();
-    return name === "article" || /^article[_-]/.test(name) || name === "translation" || name.includes("translation") || name.includes("enriched");
+    return name === "article" || /^article[_-]/.test(name) || !!this.articleVersionLocale(fileName) || name === "translation" || name.includes("translation") || name.includes("enriched");
   }
 
   splitArticleDirectoryGroup(group) {

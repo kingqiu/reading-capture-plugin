@@ -13,6 +13,55 @@ function fixture(paths) {
 async function run() {
   let count = 0;
   const test = async (name, fn) => { await fn(); console.log(`ok ${++count} - ${name}`); };
+  await test("language-suffixed originals and translations form one card with Chinese preferred", async () => {
+    for (const names of [["article.md", "article.zh-CN.md"], ["article.en.md", "article.zh-Hant-TW.md"], ["article.md", "article.pt-BR.md", "article.es-419.md"]]) {
+      const f = fixture(names.map(name => `Articles/story/${name}`));
+      const groups = await f.plugin.buildArticleLibraryGroups();
+      assert.equal(groups.length, 1); assert.equal(groups[0].groupType, "directory");
+      assert.equal(groups[0].files.length, names.length);
+      const chinese = names.find(name => name.includes(".zh-"));
+      if (chinese) {
+        assert.equal(groups[0].bestVersion.name, chinese);
+        assert.equal(groups[0].bestVersion.label, "中文版");
+      }
+    }
+  });
+  await test("notes, indexes, arbitrary dot suffixes and unrelated articles are never merged", async () => {
+    for (const extra of ["README.md", "说明.md", "index.md", "another-topic.md", "article.notes.md", "article.en.readme.md", "article.zh-CN-notes.md"]) {
+      const f = fixture(["article.md", "article.zh-CN.md", extra].map(name => `Articles/story/${name}`));
+      const groups = f.plugin.collectArticleLibraryGroups();
+      assert.equal(groups.length, 3, extra);
+      assert.ok(groups.every(g => g.groupType === "single-file" && g.files.length === 1), extra);
+    }
+  });
+  await test("single localized Markdown pairs with its PDF; nested notes prevent directory merging", async () => {
+    const f = fixture(["Articles/story/article.zh-CN.md", "Articles/story/article.zh-CN.pdf", "Articles/story/article.zh-CN.html"]);
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 1); assert.equal(groups[0].groupType, "single-file");
+    assert.equal(groups[0].files.length, 3);
+    assert.equal(f.plugin.articleVersionLabel("article.zh-CN.pdf"), "中文 PDF");
+    f.add("Articles/story/article.md"); f.add("Articles/story/docs/README.md");
+    assert.equal(f.plugin.collectArticleLibraryGroups().length, 3);
+  });
+  await test("merging language versions retains favorites, hidden paths and reading records", async () => {
+    const f = fixture(["Articles/story/article.md", "Articles/story/article.zh-CN.md"]);
+    const recognize = f.plugin.isCanonicalArticleVersionName;
+    f.plugin.isCanonicalArticleVersionName = name => name === "article.md";
+    const before = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(before.length, 2);
+    await f.plugin.setLibraryFavorite(before.find(g => g.groupPath === f.paths[1]).id, true);
+    await f.plugin.setLibraryHidden([f.paths[0]], true, before.find(g => g.groupPath === f.paths[0]).id);
+    f.record(f.paths[1]);
+    await f.plugin.saveIndex({ sources: { [f.paths[1]]: { reading_note_path: "Records/note.md", annotation_count: 2 } } });
+    f.plugin.isCanonicalArticleVersionName = recognize;
+    const after = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(after.length, 1); assert.ok(after[0].favorite);
+    assert.equal(after[0].files.length, 1); assert.equal(after[0].files[0].path, f.paths[1]);
+    assert.equal(after[0].stats.annotationCount, 2); assert.ok(f.files.has("Records/note.md"));
+    await f.plugin.setLibraryHidden([f.paths[0]], false);
+    const restored = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(restored.length, 1); assert.equal(restored[0].files.length, 2); assert.ok(restored[0].favorite);
+  });
   await test("deferred Obsidian tabs do not prevent live views from refreshing", async () => {
     const f = fixture(); let renders = 0;
     const deferred = { view: {} }, live = { view: { async render() { renders++; } } };
