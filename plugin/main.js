@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const core = require("./reading-core");
 const creationWorkflow = require("./creation-workflow");
 const skillRegistry = require("./skill-registry");
+const libraryGrouping = require("./library-grouping");
 
 const READER_VIEW_TYPE = "reading-capture-reader";
 const ARTICLE_LIBRARY_VIEW_TYPE = "reading-capture-library";
@@ -4327,9 +4328,15 @@ class ReadingCaptureLibraryView extends ItemView {
     exportPdf.addEventListener("click", () => this.plugin.openPdfExport(selected));
 
     detail.createEl("h3", { text: "版本" });
-    const versions = detail.createDiv({ cls: "reading-capture-library-version-list" });
+    let versions = detail.createDiv({ cls: "reading-capture-library-version-list" });
     const deleteButtons = [];
+    let showingSupport = false;
     for (const version of selected.versions) {
+      if (version.role === "support" && !showingSupport) {
+        detail.createEl("h3", { text: "附属资料" });
+        versions = detail.createDiv({ cls: "reading-capture-library-version-list" });
+        showingSupport = true;
+      }
       const row = versions.createDiv({ cls: "reading-capture-library-version-row" });
       const isBest = selected.bestVersion && version.path === selected.bestVersion.path;
       if (isBest) row.addClass("is-best");
@@ -5790,6 +5797,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   async setLibraryHidden(paths, hidden, groupId) {
+    await this.prepareLibraryGrouping();
     if (hidden) {
       const group = this.collectArticleLibraryGroups().find(group => group.id === groupId);
       if (!group || paths.some(path => !group.files.some(file => file.path === path))) throw Error("文章组已变化，请重新选择要隐藏的文件。");
@@ -5799,6 +5807,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   async setLibraryFavorite(groupId, value) {
+    await this.prepareLibraryGrouping();
     const group = this.collectArticleLibraryGroups().find(group => group.id === groupId);
     if (!group) throw Error("文章组已变化，请重新扫描。");
     await this.libraryCuration.setFavorite(group, value);
@@ -9287,11 +9296,6 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     return "Markdown";
   }
 
-  shouldKeepDirectoryArticleGroup(group) {
-    const markdownFiles = group.files.filter((file) => sourceKindFromPath(file.path) === "markdown");
-    if (markdownFiles.length <= 1) return false;
-    return markdownFiles.every((file) => this.isCanonicalArticleVersionName(file.name));
-  }
 
   articleVersionLocale(fileName) {
     const name = basename(fileName, extname(fileName)).toLowerCase();
@@ -9305,82 +9309,62 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     return name === "article" || /^article[_-]/.test(name) || !!this.articleVersionLocale(fileName) || name === "translation" || name.includes("translation") || name.includes("enriched");
   }
 
-  splitArticleDirectoryGroup(group) {
-    if (group.groupType !== "directory" || this.shouldKeepDirectoryArticleGroup(group)) return [group];
-    const markdownFiles = group.files.filter((file) => sourceKindFromPath(file.path) === "markdown");
-    if (!markdownFiles.length) return [group];
-    const markdownByStem = new Map(markdownFiles.map((file) => [this.fileStem(file.name), file]));
-    const fallbackMarkdown = markdownFiles.length === 1 ? markdownFiles[0] : null;
-    const groups = new Map();
-
-    for (const file of group.files) {
-      const fileStem = this.fileStem(file.name);
-      const pairedMarkdown = sourceKindFromPath(file.path) === "pdf" ? markdownByStem.get(fileStem) || fallbackMarkdown : file;
-      const groupPath = pairedMarkdown ? pairedMarkdown.path : file.path;
-      const id = `single-file:${groupPath}`;
-      if (!groups.has(id)) {
-        groups.set(id, {
-          id,
-          groupType: "single-file",
-          groupPath,
-          sourceRoot: group.sourceRoot,
-          sourceLabel: group.sourceLabel,
-          files: [],
-        });
-      }
-      groups.get(id).files.push(file);
-    }
-
-    return [...groups.values()];
-  }
 
   fileStem(fileName) {
     return basename(fileName, extname(fileName)).toLowerCase();
   }
 
+  async prepareLibraryGrouping() {
+    // Source text is read only for grouping; original files are never rewritten.
+    if (this.libraryGroupingPromise) return this.libraryGroupingPromise;
+    this.libraryGroupingPromise = (async () => {
+      this.libraryGroupingDescriptors ||= new Map();
+      const roots = this.getArticleLibraryRoots();
+      const files = this.getVaultFiles().filter(file => this.isLibraryCandidate(file)
+        && !this.isExcludedLibraryPath(file.path) && this.resolveArticleGroupPath(file.path, roots));
+      const live = new Set(files.map(file => file.path));
+      for (const path of this.libraryGroupingDescriptors.keys()) if (!live.has(path)) this.libraryGroupingDescriptors.delete(path);
+      const pending = files.filter(file => sourceKindFromPath(file.path) === "markdown"
+        && this.libraryGroupingDescriptors.get(file.path)?.signature !== this.fileCacheSignature(file));
+      let cursor = 0;
+      await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
+        while (cursor < pending.length) {
+          const file = pending[cursor++];
+          const signature = this.fileCacheSignature(file);
+          const text = await this.readText(file.path);
+          if (signature !== this.fileCacheSignature(file)) throw new Error("文章在扫描时发生变化，请重新扫描。");
+          const metadata = this.app.metadataCache?.getFileCache(file)?.frontmatter || {};
+          const rawTitle = this.readFrontmatterValue(text, "title") || (text.match(/^\s*#\s+(.+)$/m) || [])[1] || "";
+          const title = rawTitle ? this.cleanArticleTitle(rawTitle) : "";
+          this.libraryGroupingDescriptors.set(file.path, {
+            signature, value: libraryGrouping.describeFile(file, text, metadata),
+            summary: { title, snippet: this.articleSnippet(text, title || this.cleanArticleTitle(titleFromPath(file.path))) },
+          });
+        }
+      }));
+    })();
+    try { await this.libraryGroupingPromise; } finally { this.libraryGroupingPromise = null; }
+  }
+
   collectArticleLibraryGroups() {
     const roots = this.getArticleLibraryRoots();
-    const files = this.getVaultFiles().filter((file) => this.isLibraryCandidate(file) && !this.isExcludedLibraryPath(file.path));
-    const grouped = new Map();
-
-    for (const file of files.filter((file) => sourceKindFromPath(file.path) !== "html")) {
-      const groupInfo = this.resolveArticleGroupPath(file.path, roots);
-      if (!groupInfo) continue;
-      const id = `${groupInfo.groupType}:${groupInfo.groupPath}`;
-      if (!grouped.has(id)) {
-        grouped.set(id, {
-          id,
-          groupType: groupInfo.groupType,
-          groupPath: groupInfo.groupPath,
-          sourceRoot: groupInfo.sourceRoot,
-          sourceLabel: rootSlug(groupInfo.sourceRoot),
-          files: [],
-        });
-      }
-      grouped.get(id).files.push(file);
-    }
-
-    const result = [...grouped.values()].flatMap((item) => this.splitArticleDirectoryGroup(item));
-    const parent = (path) => path.slice(0, path.lastIndexOf("/") + 1);
-    const markdown = result.flatMap((group) => group.files
-      .filter((file) => sourceKindFromPath(file.path) === "markdown")
-      .map((file) => ({ file, group })));
-    for (const file of files.filter((item) => sourceKindFromPath(item.path) === "html")) {
-      const info = this.resolveArticleGroupPath(file.path, roots);
-      if (!info) continue;
-      const siblings = markdown.filter((item) => parent(item.file.path) === parent(file.path));
-      const matches = siblings.filter((item) => this.fileStem(item.file.name) === this.fileStem(file.name));
-      const candidates = [...new Set((matches.length ? matches : siblings).map((item) => item.group))];
-      if (candidates.length === 1) candidates[0].files.push(file);
-      else result.push({
-        id: `single-file:${file.path}`, groupType: "single-file", groupPath: file.path,
-        sourceRoot: info.sourceRoot, sourceLabel: rootSlug(info.sourceRoot), files: [file],
-      });
-    }
-    return result;
+    const files = this.getVaultFiles().filter(file => this.isLibraryCandidate(file) && !this.isExcludedLibraryPath(file.path));
+    return libraryGrouping.groupFiles(files, {
+      canonical: name => this.isCanonicalArticleVersionName(name),
+      rootInfo: path => {
+        const info = this.resolveArticleGroupPath(path, roots);
+        return info && { ...info, sourceLabel: rootSlug(info.sourceRoot) };
+      },
+      describe: file => {
+        const cached = this.libraryGroupingDescriptors?.get(file.path);
+        if (cached?.signature === this.fileCacheSignature(file)) return cached.value;
+        return libraryGrouping.describeFile(file, undefined, this.app.metadataCache?.getFileCache(file)?.frontmatter || {});
+      },
+    });
   }
 
   async buildArticleLibraryGroups() {
+    await this.prepareLibraryGrouping();
     await this.libraryCuration?.reload();
     const fullGroups = this.collectArticleLibraryGroups();
     await this.libraryCuration?.reconcile(fullGroups);
@@ -9398,13 +9382,16 @@ module.exports = class ReadingCapturePlugin extends Plugin {
           path: file.path,
           name: file.name,
           kind: sourceKindFromPath(file.path),
-          label: this.articleVersionLabel(file.name),
-          priority: this.articleVersionRank(file.name),
+          role: group.roles?.[file.path]?.role || "original",
+          label: group.roles?.[file.path]?.label || this.articleVersionLabel(file.name),
+          priority: group.roles?.[file.path]?.role === "support" ? 200
+            : group.roles?.[file.path]?.role === "guide" && sourceKindFromPath(file.path) === "markdown" ? 0 : this.articleVersionRank(file.name),
           mtime: file.stat && file.stat.mtime ? file.stat.mtime : 0,
         }))
         .sort((left, right) => left.priority - right.priority || (left.kind === "html" && right.kind === "html"
           ? left.path.localeCompare(right.path) : left.name.localeCompare(right.name)));
-      group.bestVersion = group.versions.find((version) => version.kind === "markdown") || group.versions[0] || null;
+      group.bestVersion = group.versions.find(version => version.kind === "markdown" && version.role !== "support")
+        || group.versions.find(version => version.role !== "support") || group.versions[0] || null;
       group.mtime = Math.max(...group.files.map((file) => (file.stat && file.stat.mtime ? file.stat.mtime : 0)), 0);
       const signature = this.articleGroupCacheSignature(group, index);
       const cached = currentCache.groups[group.id];
@@ -9472,6 +9459,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
   }
 
   async prepareLibraryDeletion(groupId, sourcePath = "") {
+    await this.prepareLibraryGrouping();
     await this.libraryCuration?.reload();
     const full = this.collectArticleLibraryGroups().find(item => item.id === groupId);
     const group = full && this.visibleLibraryGroup(full);
@@ -9552,13 +9540,15 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (this.libraryCuration && (!this.libraryCuration.loaded || this.libraryCuration.error)) return [];
     return (Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [])
       // A snapshot with any newly hidden member has stale title/summary/stats: wait for a fresh scan.
-      .filter(group => !group.files.some(file => this.libraryCuration?.hidden(file.path)))
+      .filter(group => group.groupingVersion === 1 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
       .map(group => ({ ...group, favorite: this.libraryCuration ? this.libraryCuration.favorite(group) : !!group.favorite }));
   }
 
   serializeArticleLibraryGroups(groups) {
     return (Array.isArray(groups) ? groups : []).map((group) => ({
       id: group.id,
+      groupingVersion: 1,
+      roles: group.roles || {},
       groupType: group.groupType,
       groupPath: group.groupPath,
       sourceRoot: group.sourceRoot,
@@ -9583,6 +9573,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
         name: version.name,
         kind: version.kind,
         label: version.label,
+        role: version.role,
         priority: version.priority,
         mtime: version.mtime || 0,
       })),
@@ -9638,7 +9629,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
           this.isFile(noteFile) ? this.fileCacheSignature(noteFile) : "",
         ].join("|");
       });
-    return JSON.stringify({ files, reading });
+    return JSON.stringify({ groupingVersion: 1, roles: group.roles, files, reading });
   }
 
   fileCacheSignature(file) {
@@ -9650,6 +9641,11 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     const fallbackTitle = this.cleanArticleTitle(group.groupType === "single-file" ? titleFromPath(group.groupPath) : basename(group.groupPath));
     const best = group.bestVersion;
     if (!best || best.kind !== "markdown") return { title: fallbackTitle, snippet: "" };
+    const cached = this.libraryGroupingDescriptors?.get(best.path);
+    const file = group.files.find(file => file.path === best.path);
+    if (cached?.summary && file && cached.signature === this.fileCacheSignature(file)) {
+      return { title: cached.summary.title || fallbackTitle, snippet: cached.summary.snippet };
+    }
     try {
       const markdown = await this.readText(best.path);
       const frontmatterTitle = this.readFrontmatterValue(markdown, "title");

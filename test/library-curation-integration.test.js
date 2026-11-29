@@ -7,6 +7,41 @@ function fixture(paths) {
   f.stateDisk = memory();
   f.plugin.libraryCuration = client(f.stateDisk);
   f.plugin.app.workspace = { getLeavesOfType() { return []; } };
+  const metadata = new Map();
+  const add = f.add;
+  let revision = 1;
+  f.add = (path, text = "# Article") => {
+    const fields = metadata.get(path);
+    if (fields) {
+      const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+      const prior = block ? block[1].split(/\r?\n/).filter(line => !Object.hasOwn(fields, /^([\w-]+):/.exec(line)?.[1])) : [];
+      const values = Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`);
+      text = `---\n${[...prior, ...values].join("\n")}\n---\n${block ? text.slice(block[0].length) : text}`;
+    }
+    const file = add(path, text);
+    file.stat.mtime = ++revision;
+    return file;
+  };
+  const getFileCache = f.plugin.app.metadataCache.getFileCache.bind(f.plugin.app.metadataCache);
+  f.metadata = (path, frontmatter) => {
+    metadata.set(path, frontmatter);
+    if (f.files.has(path)) f.add(path, f.files.get(path).text);
+  };
+  f.plugin.app.metadataCache.getFileCache = file => ({
+    ...getFileCache(file),
+    frontmatter: { ...getFileCache(file)?.frontmatter, ...metadata.get(file.path) },
+  });
+  return f;
+}
+
+function researchFixture() {
+  const base = "Articles/research/rci";
+  const paths = ["reading-guide.md", "reading-guide.html", "paper.pdf", "P21_索引增量记录.md"].map(name => `${base}/${name}`);
+  const f = fixture(paths);
+  f.add(paths[0], "---\ntitle: 递归集体智能研究解读\narxiv_id: 2611.32606v1\n---\n# 递归集体智能研究解读\n\n原文：[本地 PDF](paper.pdf)\n\n这是一篇围绕递归集体智能论文的完整中文解读。");
+  f.metadata(paths[0], { arxiv_id: "2611.32606v1", title: "递归集体智能研究解读" });
+  f.add(paths[1], "<h1>递归集体智能研究解读</h1>");
+  f.add(paths[3], `## P21 索引增量记录\n\n- **主题关联**：[[Articles/topics/agents|多智能体主题]]。\n- **来源**：[[${base}/reading-guide|归档解读]] · [[${base}/paper.pdf|本地 PDF]]。\n- **记录**：这是一篇论文的归档索引记录。`);
   return f;
 }
 
@@ -30,18 +65,121 @@ async function run() {
     for (const extra of ["README.md", "说明.md", "index.md", "another-topic.md", "article.notes.md", "article.en.readme.md", "article.zh-CN-notes.md"]) {
       const f = fixture(["article.md", "article.zh-CN.md", extra].map(name => `Articles/story/${name}`));
       const groups = f.plugin.collectArticleLibraryGroups();
-      assert.equal(groups.length, 3, extra);
-      assert.ok(groups.every(g => g.groupType === "single-file" && g.files.length === 1), extra);
+      assert.equal(groups.length, 2, extra);
+      const article = groups.find(g => g.files.some(file => file.name === "article.md"));
+      assert.deepEqual(Array.from(article.files, file => file.name).sort(), ["article.md", "article.zh-CN.md"], extra);
+      const independent = groups.find(g => g.files.some(file => file.name === extra));
+      assert.equal(independent.files.length, 1, extra);
     }
   });
-  await test("single localized Markdown pairs with its PDF; nested notes prevent directory merging", async () => {
+  await test("single localized Markdown pairs with its PDF; nested notes stay outside the core group", async () => {
     const f = fixture(["Articles/story/article.zh-CN.md", "Articles/story/article.zh-CN.pdf", "Articles/story/article.zh-CN.html"]);
     const groups = await f.plugin.buildArticleLibraryGroups();
     assert.equal(groups.length, 1); assert.equal(groups[0].groupType, "single-file");
     assert.equal(groups[0].files.length, 3);
     assert.equal(f.plugin.articleVersionLabel("article.zh-CN.pdf"), "中文 PDF");
     f.add("Articles/story/article.md"); f.add("Articles/story/docs/README.md");
-    assert.equal(f.plugin.collectArticleLibraryGroups().length, 3);
+    assert.equal(f.plugin.collectArticleLibraryGroups().length, 2);
+  });
+  await test("paper, reading guide, HTML and a local source index form one reading card", async () => {
+    const f = researchFixture();
+    f.add("Articles/topics/agents.md", "# 多智能体主题\n这是一份跨论文主题索引。");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 2, "the cross-directory topic must not be absorbed");
+    const article = groups.find(g => g.files.some(file => file.path === f.paths[0]));
+    assert.deepEqual(Array.from(article.files, file => file.path).sort(), [...f.paths].sort());
+    assert.equal(article.groupType, "directory");
+    assert.equal(article.bestVersion.path, f.paths[0], "the index must never become the preferred reader");
+    assert.equal(article.title, "递归集体智能研究解读");
+    assert.ok(groups.find(g => g.files.length === 1 && g.files[0].path === "Articles/topics/agents.md"));
+  });
+  await test("two own paper identities and their shared index remain three separate reading objects", async () => {
+    const f = fixture(["Articles/papers/alpha.md", "Articles/papers/alpha.pdf", "Articles/papers/beta.md", "Articles/papers/beta.pdf", "Articles/papers/index.md"]);
+    f.metadata(f.paths[0], { arxiv_id: "2611.10001" });
+    f.metadata(f.paths[2], { arxiv_id: "2611.10002" });
+    f.add(f.paths[0], "# Alpha\n\n原文：[本地 PDF](alpha.pdf)");
+    f.add(f.paths[2], "# Beta\n\n原文：[本地 PDF](beta.pdf)");
+    f.add(f.paths[4], "# 两篇论文总索引\n\n来源：[论文 A](alpha.md) · [论文 B](beta.md)");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 3);
+    const sets = Array.from(groups, g => Array.from(g.files, file => file.name).sort().join("|")).sort();
+    assert.deepEqual(sets, ["alpha.md|alpha.pdf", "beta.md|beta.pdf", "index.md"]);
+  });
+  await test("ordinary citations and cross-directory source links do not propagate membership", async () => {
+    const f = researchFixture();
+    const citation = "Articles/research/rci/another-article.md";
+    f.add(citation, "# 另一篇独立文章\n\n这里讨论不同问题。参考资料：[相关研究](reading-guide.md)。");
+    const remote = "Articles/elsewhere/reference.md";
+    f.add(remote, `# 跨目录资料索引\n\n来源：[[${f.paths[0]}|归档解读]]`);
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 3);
+    for (const path of [citation, remote]) assert.equal(groups.find(g => g.files.some(file => file.path === path)).files.length, 1);
+  });
+  await test("different explicit identities override a matching article language filename family", async () => {
+    const f = fixture(["Articles/story/article.md", "Articles/story/article.zh-CN.md"]);
+    f.metadata(f.paths[0], { arxiv_id: "2611.10001" });
+    f.metadata(f.paths[1], { arxiv_id: "2611.10002" });
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 2); assert.ok(groups.every(g => g.files.length === 1));
+  });
+  await test("current source text overrides stale metadata when identities change or disappear", async () => {
+    const f = fixture(["Articles/story/original.md", "Articles/story/another.md"]);
+    f.add(f.paths[0], "---\narxiv_id: 2611.10001\n---\n# Original work");
+    f.add(f.paths[1], "---\narxiv_id: 2611.10002\n---\n# Another work");
+    const getFileCache = f.plugin.app.metadataCache.getFileCache;
+    f.plugin.app.metadataCache.getFileCache = file => ({
+      ...getFileCache(file), frontmatter: { ...getFileCache(file)?.frontmatter, arxiv_id: "2611.10001" },
+    });
+    let groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 2, "stale cache must not replace a changed own paper ID");
+    f.add(f.paths[1], "# Unrelated article without a paper identity\nThis article has no source association.");
+    groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 2, "stale cache must not restore a removed own paper ID");
+  });
+  await test("same filenames in different child folders do not collapse into one group", async () => {
+    const f = fixture(["Articles/research/alpha/article.md", "Articles/research/alpha/article.zh-CN.md", "Articles/research/beta/article.md", "Articles/research/beta/article.zh-CN.md"]);
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 2);
+    for (const group of groups) {
+      assert.equal(group.files.length, 2);
+      assert.equal(new Set(group.files.map(file => file.path.slice(0, file.path.lastIndexOf("/")))).size, 1);
+    }
+  });
+  await test("research groups preserve hidden members, favorite cancellation and source-specific deletion protection", async () => {
+    const f = researchFixture();
+    const before = (await f.plugin.buildArticleLibraryGroups())[0];
+    await f.plugin.setLibraryFavorite(before.id, true);
+    f.record(f.paths[0], "Records/guide.md"); f.record(f.paths[3], "Records/index.md");
+    await f.plugin.saveIndex({ sources: {
+      [f.paths[0]]: { reading_note_path: "Records/guide.md", annotation_count: 2 },
+      [f.paths[3]]: { reading_note_path: "Records/index.md", annotation_count: 1 },
+    } });
+    await f.plugin.setLibraryHidden([f.paths[3]], true, before.id);
+    f.add("Articles/research/rci/README.md", "# Capture instructions\nThis file is unrelated to the paper.");
+    const group = (await f.plugin.buildArticleLibraryGroups()).find(g => g.files.some(file => file.path === f.paths[0]));
+    assert.equal(group.id, before.id, "hidden index and unrelated additions must not change identity");
+    assert.equal(group.files.length, 3); assert.ok(group.favorite); assert.equal(group.stats.annotationCount, 2);
+    await assert.rejects(f.plugin.prepareLibraryDeletion(group.id, f.paths[0]), /已有阅读记录/);
+    const plan = await f.plugin.prepareLibraryDeletion(group.id);
+    assert.deepEqual([...plan.sourcePaths].sort(), f.paths.slice(0, 3).sort());
+    assert.deepEqual([...plan.recordPaths], ["Records/guide.md"]);
+    await f.plugin.setLibraryFavorite(group.id, false);
+    f.plugin.libraryCuration = client(f.stateDisk); await f.plugin.libraryCuration.reload();
+    const restarted = (await f.plugin.buildArticleLibraryGroups()).find(g => g.id === group.id);
+    assert.ok(!restarted.favorite); assert.equal(restarted.files.length, 3);
+    await f.plugin.setLibraryHidden([f.paths[3]], false);
+    const restored = (await f.plugin.buildArticleLibraryGroups()).find(g => g.id === group.id);
+    assert.equal(restored.files.length, 4); assert.ok(!restored.favorite);
+    assert.equal(restored.stats.annotationCount, 3); assert.ok(f.files.has("Records/index.md"));
+  });
+  await test("changed source evidence invalidates an already previewed group deletion", async () => {
+    const f = researchFixture();
+    const group = (await f.plugin.buildArticleLibraryGroups())[0];
+    const plan = await f.plugin.prepareLibraryDeletion(group.id);
+    f.add(f.paths[3], "# Independent index\nNo source relationship remains.");
+    await assert.rejects(f.plugin.executeLibraryDeletion(plan), /变化/);
+    assert.equal(f.trashed.length, 0);
+    assert.equal(f.plugin.collectArticleLibraryGroups().length, 2);
   });
   await test("merging language versions retains favorites, hidden paths and reading records", async () => {
     const f = fixture(["Articles/story/article.md", "Articles/story/article.zh-CN.md"]);

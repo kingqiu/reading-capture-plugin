@@ -69,7 +69,7 @@ function buildBundledMain() {
     platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],
   }).outputFiles[0].text;
   let integratedMain = main;
-  for (const moduleName of ["library-curation", "library-curation-ui"]) {
+  for (const moduleName of ["library-curation", "library-curation-ui", "library-grouping"]) {
     const bundled = require("esbuild").buildSync({
       entryPoints: [path.join(pluginDir, `${moduleName}.js`)], bundle: true, write: false,
       platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],

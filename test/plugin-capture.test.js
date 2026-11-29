@@ -56,6 +56,7 @@ function loadPluginClass(options = {}) {
       if (name === "./reading-core") return core;
       if (name === "./creation-workflow") return creationWorkflow;
       if (name === "./skill-registry") return skillRegistry;
+      if (name === "./library-grouping") return require("../plugin/library-grouping");
       if (name === "crypto") return require("crypto");
       if (name === "fs") return require("fs");
       if (name === "os") return require("os");
@@ -654,11 +655,11 @@ async function testHtmlLibrarySupport() {
   const groups = await plugin.buildArticleLibraryGroups();
   const containing = (path) => groups.find((g) => g.files.some((f) => f.path === path));
   for (const id of before) assert.ok(groups.some((g) => g.id === id), "existing group IDs must remain stable");
-  assert.strictEqual(containing("Articles/single/design.html").bestVersion.path, "Articles/single/note.md");
+  assert.strictEqual(containing("Articles/single/design.html").bestVersion.path, "Articles/single/design.html", "unmatched HTML needs source evidence, not just a shared directory");
   assert.strictEqual(containing("Articles/single/child/unrelated.html").files.length, 1);
   assert.strictEqual(containing("Articles/mixed/a.HTML").bestVersion.path, "Articles/mixed/a.md");
   assert.strictEqual(containing("Articles/mixed/unmatched.htm").files.length, 1);
-  assert.strictEqual(containing("Articles/versions/preview.html").files.length, 3);
+  assert.strictEqual(containing("Articles/versions/preview.html").files.length, 1);
   assert.notStrictEqual(containing("Articles/only/one.html"), containing("Articles/only/two.htm"));
   assert.strictEqual(containing("Articles/root.html").bestVersion.path, "Articles/root.md");
   assert.strictEqual(containing("Articles/only/two.htm").bestVersion.kind, "html");
