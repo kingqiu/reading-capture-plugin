@@ -87,6 +87,13 @@ function loadPluginClass(options = {}) {
   // Legacy unit fixtures omit the vault event/adapter lifecycle. The actual lifecycle and
   // durable state are covered by library-curation tests and the isolated Obsidian checks.
   sandbox.module.exports.prototype.initializeLibraryCuration = async () => {};
+  // These in-memory PDFs are placeholder bytes, not PDF documents. Extraction,
+  // timeouts and failed-read isolation are exercised in library-source.test.js.
+  const readLibrarySource = sandbox.module.exports.prototype.readLibraryGroupingSource;
+  sandbox.module.exports.prototype.readLibraryGroupingSource = async function(file) {
+    if (/\.pdf$/i.test(file.path)) return { text: "", metadata: {} };
+    return readLibrarySource.call(this, file);
+  };
   return sandbox.module.exports;
 }
 

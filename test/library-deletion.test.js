@@ -22,6 +22,12 @@ const sandbox = {
     if (name === "obsidian") return {
       ItemView: class {}, Plugin: class {}, PluginSettingTab: class {}, Modal,
       Notice: class {}, normalizePath: value => value.replace(/\\/g, "/"),
+      loadPdfJs: async () => ({ getDocument: ({ data }) => ({
+        destroy: async () => {}, promise: Promise.resolve({ numPages: 1,
+          getMetadata: async () => ({ info: {} }),
+          getPage: async () => ({ cleanup() {}, getTextContent: async () => ({ items: [{ str: Buffer.from(data).toString("utf8"), hasEOL: true }] }) }),
+        }),
+      }) }),
     };
     return require(name.startsWith("./") ? `../plugin/${name.slice(2)}` : name);
   },
@@ -43,6 +49,7 @@ function fixture(paths = ["Articles/story/article.md", "Articles/story/article.p
   plugin.app = {
     metadataCache: { getFileCache(file) { return { frontmatter: { source_vault_path: plugin.readFrontmatterValue(files.get(file.path).text, "source_vault_path") } }; } },
     vault: {
+      adapter: { readBinary: async p => Buffer.from(files.get(p).text) },
       getFiles: () => [...files.values()].map(x => x.file),
       getMarkdownFiles: () => [...files.values()].map(x => x.file).filter(f => f.path.endsWith(".md")),
       getAbstractFileByPath: p => files.get(p)?.file || null,

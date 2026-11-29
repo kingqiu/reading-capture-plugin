@@ -1,4 +1,4 @@
-const { ItemView, MarkdownRenderer, Menu, Modal, Notice, Plugin, PluginSettingTab, Setting, normalizePath, setIcon } = require("obsidian");
+const { ItemView, MarkdownRenderer, Menu, Modal, Notice, Plugin, PluginSettingTab, Setting, loadPdfJs, normalizePath, setIcon } = require("obsidian");
 const crypto = require("crypto");
 const core = require("./reading-core");
 const creationWorkflow = require("./creation-workflow");
@@ -9314,34 +9314,114 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     return basename(fileName, extname(fileName)).toLowerCase();
   }
 
+  async readLibraryGroupingSource(file, timeoutMs = 30000) {
+    if (sourceKindFromPath(file.path) !== "pdf") return { text: await this.readText(file.path), metadata: {} };
+    const adapter = this.app.vault.adapter;
+    if (typeof loadPdfJs !== "function" || typeof adapter?.readBinary !== "function") throw new Error("PDF 读取暂不可用，请重新扫描。");
+    let loading, timer, cancelled = false;
+    const ensureActive = () => { if (cancelled) throw new Error("PDF 读取超时，请重新扫描。"); };
+    const read = async () => {
+      const pdfjs = await loadPdfJs();
+      ensureActive();
+      const data = new Uint8Array(await adapter.readBinary(file.path));
+      ensureActive();
+      loading = pdfjs.getDocument({ data, isEvalSupported: false, disableFontFace: true });
+      // Encrypted PDFs must not leave the library waiting for an invisible prompt.
+      loading.onPassword = () => { void loading.destroy().catch(() => {}); };
+      const document = await loading.promise;
+      ensureActive();
+      const pages = [];
+      for (let pageNumber = 1; pageNumber <= Math.min(2, document.numPages); pageNumber++) {
+        const page = await document.getPage(pageNumber);
+        try {
+          ensureActive();
+          const content = await page.getTextContent();
+          ensureActive();
+          pages.push(content.items.map(item => (item.str || "") + (item.hasEOL ? "\n" : " ")).join(""));
+        } finally { page.cleanup?.(); }
+      }
+      const metadata = await document.getMetadata().catch(() => null);
+      return { text: pages.join("\n\f\n"), metadata: { pdfTitle: metadata?.info?.Title || "" } };
+    };
+    try {
+      return await Promise.race([read(), new Promise((_, reject) => {
+        timer = setTimeout(() => { cancelled = true; reject(new Error("PDF 读取超时，请重新扫描。")); }, timeoutMs);
+      })]);
+    } finally {
+      cancelled = true;
+      clearTimeout(timer);
+      if (loading) {
+        let cleanupTimer;
+        try { await Promise.race([loading.destroy().catch(() => {}), new Promise(resolve => { cleanupTimer = setTimeout(resolve, 1000); })]); }
+        finally { clearTimeout(cleanupTimer); }
+      }
+    }
+  }
+
   async prepareLibraryGrouping() {
     // Source text is read only for grouping; original files are never rewritten.
     if (this.libraryGroupingPromise) return this.libraryGroupingPromise;
     this.libraryGroupingPromise = (async () => {
-      this.libraryGroupingDescriptors ||= new Map();
+      const adapter = this.app.vault.adapter;
+      const cachePath = this.manifest?.dir ? normalizePath(`${this.manifest.dir}/library-grouping-cache.json`) : "";
+      if (!this.libraryGroupingDescriptors) {
+        this.libraryGroupingDescriptors = new Map();
+        if (cachePath && typeof adapter?.read === "function") {
+          try {
+            const cache = JSON.parse(await adapter.read(cachePath));
+            if (cache.version === 2 && Array.isArray(cache.entries)) {
+              for (const [path, entry] of cache.entries) {
+                if (typeof path === "string" && typeof entry?.signature === "string" && entry.value && !entry.readError) {
+                  this.libraryGroupingDescriptors.set(path, entry);
+                }
+              }
+            }
+          } catch { /* A missing or stale derived cache is rebuilt from sources. */ }
+        }
+      }
       const roots = this.getArticleLibraryRoots();
       const files = this.getVaultFiles().filter(file => this.isLibraryCandidate(file)
         && !this.isExcludedLibraryPath(file.path) && this.resolveArticleGroupPath(file.path, roots));
       const live = new Set(files.map(file => file.path));
       for (const path of this.libraryGroupingDescriptors.keys()) if (!live.has(path)) this.libraryGroupingDescriptors.delete(path);
-      const pending = files.filter(file => sourceKindFromPath(file.path) === "markdown"
-        && this.libraryGroupingDescriptors.get(file.path)?.signature !== this.fileCacheSignature(file));
-      let cursor = 0;
-      await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
-        while (cursor < pending.length) {
-          const file = pending[cursor++];
+      const pending = files.filter(file => {
+        const cached = this.libraryGroupingDescriptors.get(file.path);
+        return cached?.readError || cached?.signature !== this.fileCacheSignature(file);
+      });
+      this.libraryGroupingReadErrors = [];
+      const readQueue = async (queue, concurrency) => {
+        let cursor = 0;
+        await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+        while (cursor < queue.length) {
+          const file = queue[cursor++];
           const signature = this.fileCacheSignature(file);
-          const text = await this.readText(file.path);
+          let source, readError = "";
+          try { source = await this.readLibraryGroupingSource(file); }
+          catch (error) {
+            // One damaged or encrypted attachment must not hide every article.
+            if (sourceKindFromPath(file.path) !== "pdf") throw error;
+            readError = String(error?.message || error);
+            this.libraryGroupingReadErrors.push({ path: file.path, message: readError });
+            source = { text: "", metadata: {} };
+          }
+          const { text } = source;
           if (signature !== this.fileCacheSignature(file)) throw new Error("文章在扫描时发生变化，请重新扫描。");
-          const metadata = this.app.metadataCache?.getFileCache(file)?.frontmatter || {};
+          const metadata = { ...(this.app.metadataCache?.getFileCache(file)?.frontmatter || {}), ...source.metadata };
           const rawTitle = this.readFrontmatterValue(text, "title") || (text.match(/^\s*#\s+(.+)$/m) || [])[1] || "";
           const title = rawTitle ? this.cleanArticleTitle(rawTitle) : "";
           this.libraryGroupingDescriptors.set(file.path, {
-            signature, value: libraryGrouping.describeFile(file, text, metadata),
-            summary: { title, snippet: this.articleSnippet(text, title || this.cleanArticleTitle(titleFromPath(file.path))) },
+            signature, readError, value: { ...libraryGrouping.describeFile(file, text, metadata), ...(readError ? { readError: true } : {}) },
+            summary: sourceKindFromPath(file.path) === "markdown" ? { title, snippet: this.articleSnippet(text, title || this.cleanArticleTitle(titleFromPath(file.path))) } : undefined,
           });
         }
-      }));
+        }));
+      };
+      await readQueue(pending.filter(file => sourceKindFromPath(file.path) !== "pdf"), 8);
+      await readQueue(pending.filter(file => sourceKindFromPath(file.path) === "pdf"), 2);
+      if (cachePath && pending.length && typeof adapter?.write === "function") {
+        try { await adapter.write(cachePath, JSON.stringify({ version: 2, entries: [...this.libraryGroupingDescriptors] })); }
+        catch { /* The in-memory cache and current scan remain usable. */ }
+      }
     })();
     try { await this.libraryGroupingPromise; } finally { this.libraryGroupingPromise = null; }
   }
@@ -9540,14 +9620,14 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (this.libraryCuration && (!this.libraryCuration.loaded || this.libraryCuration.error)) return [];
     return (Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [])
       // A snapshot with any newly hidden member has stale title/summary/stats: wait for a fresh scan.
-      .filter(group => group.groupingVersion === 1 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
+      .filter(group => group.groupingVersion === 2 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
       .map(group => ({ ...group, favorite: this.libraryCuration ? this.libraryCuration.favorite(group) : !!group.favorite }));
   }
 
   serializeArticleLibraryGroups(groups) {
     return (Array.isArray(groups) ? groups : []).map((group) => ({
       id: group.id,
-      groupingVersion: 1,
+      groupingVersion: 2,
       roles: group.roles || {},
       groupType: group.groupType,
       groupPath: group.groupPath,
@@ -9629,7 +9709,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
           this.isFile(noteFile) ? this.fileCacheSignature(noteFile) : "",
         ].join("|");
       });
-    return JSON.stringify({ groupingVersion: 1, roles: group.roles, files, reading });
+    return JSON.stringify({ groupingVersion: 2, roles: group.roles, files, reading });
   }
 
   fileCacheSignature(file) {
