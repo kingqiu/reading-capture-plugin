@@ -405,4 +405,141 @@ test("a paper appearing only in sidecar references does not establish ownership"
     "Articles/topic/index.md": "# 主题资料索引\n主题关联：[[Articles/themes/memory]]\n## 参考文献\n[原文](https://arxiv.org/abs/2601.12345)",
   }), [["reading-guide.md"], ["index.md"]]);
 });
+const episodeVideo = "https://www.youtube.com/watch?v=ExampleA001";
+const otherEpisodeVideo = "https://www.youtube.com/watch?v=ExampleB002";
+const episodePage = "https://podcast.example.org/p/reliable-team-workflows";
+const otherEpisodePage = "https://podcast.example.org/p/choosing-team-tools";
+const episodeHeader = (video = episodeVideo, page = episodePage) => `---\nsource: ${video}\nepisode: ${page}\nguest: Example Guest\n---\n`;
+test("one episode keeps its two Chinese editions, English notes and official transcript together", () => {
+  assertMembers(groups({
+    "Articles/episode/article.zh-CN.md": episodeHeader() + "# 团队怎样设计可靠工作流",
+    "Articles/episode/article.edited.zh-CN.md": episodeHeader() + "# 团队工作流访谈深读",
+    "Articles/episode/source-notes.en.md": `---\ntitle: Reliable Team Workflows | English source notes\nsource: ${episodeVideo}\n---\n# Reliable Team Workflows\nEnglish editorial notes about this episode, not a verbatim transcript.`,
+    "Articles/episode/transcript.official.en.md": `---\ntitle: Reliable Team Workflows | Example Guest\npost_url: ${episodePage}\ntype: podcast\n---\n**Example Guest** (00:00:00):\nA reliable workflow starts with clear responsibilities.`,
+  }), [["article.zh-CN.md", "article.edited.zh-CN.md", "source-notes.en.md", "transcript.official.en.md"]]);
+});
+test("a sidecar with the same declared URL and an explicit local source survives final conflict checks", () => {
+  assertMembers(groups({
+    "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+    "Articles/episode/source-notes.en.md": `---\nsource: ${episodeVideo}\n---\n# Episode notes\n来源：[原文](article.md)`,
+  }), [["article.md", "source-notes.en.md"]]);
+});
+test("a unique video source matches short links and timestamped links on episode notes", () => {
+  for (const video of ["https://youtu.be/ExampleA001?t=42", `${episodeVideo}&t=42s`, "https://www.youtube.com/shorts/ExampleA001"]) {
+    assertMembers(groups({
+      "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+      "Articles/episode/source-notes.md": `---\nsource: ${video}\n---\n# Selected moments from the episode`,
+    }), [["article.md", "source-notes.md"]]);
+  }
+});
+test("the same guest and title do not combine different episodes or their official transcripts", () => {
+  assertMembers(groups({
+    "Articles/episode/first.md": episodeHeader() + "# A Conversation With Example Guest",
+    "Articles/episode/first-transcript.md": `---\npost_url: ${episodePage}\nguest: Example Guest\n---\n# A Conversation With Example Guest`,
+    "Articles/episode/second.md": episodeHeader(otherEpisodeVideo, otherEpisodePage) + "# A Conversation With Example Guest",
+    "Articles/episode/second-transcript.md": `---\npost_url: ${otherEpisodePage}\nguest: Example Guest\n---\n# A Conversation With Example Guest`,
+  }), [["first.md", "first-transcript.md"], ["second.md", "second-transcript.md"]]);
+});
+test("a shared episode-page alias cannot override explicitly different video identities", () => {
+  assertMembers(groups({
+    "Articles/episode/first.md": episodeHeader() + "# Reliable Team Workflows",
+    "Articles/episode/second.md": episodeHeader(otherEpisodeVideo) + "# Choosing Team Tools",
+  }), [["first.md"], ["second.md"]]);
+});
+test("an ambiguous transcript page does not choose between different videos sharing its alias", () => {
+  assertMembers(groups({
+    "Articles/episode/first.md": episodeHeader() + "# Reliable Team Workflows",
+    "Articles/episode/second.md": episodeHeader(otherEpisodeVideo) + "# Choosing Team Tools",
+    "Articles/episode/transcript.official.en.md": `---\npost_url: ${episodePage}\n---\n# A Conversation With Example Guest`,
+  }), [["first.md"], ["second.md"], ["transcript.official.en.md"]]);
+});
+test("an explicitly labeled local official transcript establishes the source relationship", () => {
+  assertMembers(groups({
+    "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows\n> **节目资料**：[官方英文逐字稿](transcript.official.en.md)",
+    "Articles/episode/transcript.official.en.md": "# A Conversation With Example Guest\n**Example Guest** (00:00:00):\nThe episode starts with an explanation of reliable team workflows.",
+  }), [["article.md", "transcript.official.en.md"]]);
+});
+test("notes with multiple or unresolved declared sources cannot bridge episode groups", () => {
+  for (const notes of [
+    `---\nsource: ${episodeVideo}\nsource_url: ${otherEpisodeVideo}\n---\n# Comparing episodes`,
+    `---\nsource: ${episodeVideo}\n---\n# Episode notes\n来源：[First](${episodeVideo}) [Second](${otherEpisodeVideo})`,
+    `---\nsource: ${episodeVideo}\n---\n# Episode notes\n来源：[[missing-transcript]]`,
+    `---\nsource: ${otherEpisodeVideo}\n---\n# Episode notes\n来源：[原文](first.md)`,
+  ]) {
+    assertMembers(groups({
+      "Articles/episode/first.md": episodeHeader() + "# Reliable Team Workflows",
+      "Articles/episode/second.md": episodeHeader(otherEpisodeVideo, otherEpisodePage) + "# Choosing Team Tools",
+      "Articles/episode/source-notes.md": notes,
+    }), [["first.md"], ["second.md"], ["source-notes.md"]]);
+  }
+});
+test("ordinary references to a video and official transcript do not claim episode ownership", () => {
+  for (const reference of [
+    `See the [original video](${episodeVideo}) and [official transcript](transcript.official.en.md) for a different perspective.`,
+    `## References\n[Official transcript](transcript.official.en.md)\n[Original video](${episodeVideo})`,
+    `## 参考文献\n[官方英文逐字稿](transcript.official.en.md)\n[原文](${episodeVideo})`,
+  ]) {
+    assertMembers(groups({
+      "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+      "Articles/episode/transcript.official.en.md": `---\npost_url: ${episodePage}\n---\n# Reliable Team Workflows`,
+      "Articles/episode/independent.md": `---\nsource: https://essay.example.org/independent-analysis\n---\n# A Separate Analysis Of Team Structure\n${reference}`,
+      "Articles/episode/reference-notes.md": `# Further reading\n${reference}`,
+    }), [["article.md", "transcript.official.en.md"], ["independent.md"], ["reference-notes.md"]]);
+  }
+});
+test("a sidecar's unrelated alias cannot become a bridge between established core works", () => {
+  assertMembers(groups({
+    "Articles/episode/first.md": episodeHeader() + "# Reliable Team Workflows",
+    "Articles/episode/second.md": `---\nsource: https://essay.example.org/separate-work\n---\n# A Separate Work About Team Structure`,
+    "Articles/episode/source-notes.md": `---\nsource: ${episodeVideo}\noriginal_url: https://essay.example.org/separate-work\n---\n# Comparing sources\n来源：[原文](first.md)`,
+  }), [["first.md"], ["second.md"], ["source-notes.md"]]);
+});
+test("multi-episode list declarations are not silently reduced to one matching video", () => {
+  for (const declaration of [
+    `episode: [${episodePage}, ${otherEpisodePage}]`,
+    `episode:\n  - ${episodePage}\n  - ${otherEpisodePage}`,
+  ]) {
+    assertMembers(groups({
+      "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+      "Articles/episode/source-notes.md": `---\nsource: ${episodeVideo}\n${declaration}\n---\n# Comparing several episodes`,
+    }), [["article.md"], ["source-notes.md"]]);
+  }
+});
+test("publisher home, channel and playlist URLs cannot identify an episode transcript", () => {
+  for (const page of [
+    "https://podcast.example.org/", "https://podcast.example.org/episodes",
+    "https://www.youtube.com/@example", "https://www.youtube.com/playlist?list=example",
+  ]) {
+    assertMembers(groups({
+      "Articles/episode/article.md": episodeHeader(episodeVideo, page) + "# Reliable Team Workflows",
+      "Articles/episode/transcript.md": `---\npost_url: ${page}\n---\n# An Unidentified Conversation With Example Guest`,
+    }), [["article.md"], ["transcript.md"]]);
+  }
+});
+test("an explicitly declared official transcript source corroborates its local copy", () => {
+  const transcript = "https://publisher.example.org/transcripts/reliable-teams.md";
+  assertMembers(groups({
+    "Articles/episode/article.md": `---\nsource: ${episodeVideo}\nepisode: ${episodePage}\ntranscript_source: ${transcript}\n---\n# Reliable Team Workflows`,
+    "Articles/episode/transcript.official.en.md": `---\nsource: ${transcript}\n---\n# A Conversation With Example Guest`,
+  }), [["article.md", "transcript.official.en.md"]]);
+});
+test("a sidecar's sole declared episode page can corroborate its explicit local source", () => {
+  assertMembers(groups({
+    "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+    "Articles/episode/source-notes.md": `---\npost_url: ${episodePage}\n---\n# Episode notes\n来源：[原文](article.md)`,
+  }), [["article.md", "source-notes.md"]]);
+});
+test("unsupported sidecar source lists and objects cannot fall back to a single episode alias", () => {
+  for (const declaration of [
+    `source: [${episodeVideo}, ${otherEpisodeVideo}]`,
+    `source:\n  - ${episodeVideo}\n  - ${otherEpisodeVideo}`,
+    `source_url: {first: ${episodeVideo}, second: ${otherEpisodeVideo}}`,
+    `source_url:\n  first: ${episodeVideo}\n  second: ${otherEpisodeVideo}`,
+  ]) {
+    assertMembers(groups({
+      "Articles/episode/article.md": episodeHeader() + "# Reliable Team Workflows",
+      "Articles/episode/source-notes.md": `---\n${declaration}\nepisode: ${episodePage}\n---\n# Comparing several episodes`,
+    }), [["article.md"], ["source-notes.md"]]);
+  }
+});
 console.log(`${count} automatic library grouping tests passed`);

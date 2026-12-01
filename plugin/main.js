@@ -9369,7 +9369,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
         if (cachePath && typeof adapter?.read === "function") {
           try {
             const cache = JSON.parse(await adapter.read(cachePath));
-            if (cache.version === 2 && Array.isArray(cache.entries)) {
+            if (cache.version === 3 && Array.isArray(cache.entries)) {
               for (const [path, entry] of cache.entries) {
                 if (typeof path === "string" && typeof entry?.signature === "string" && entry.value && !entry.readError) {
                   this.libraryGroupingDescriptors.set(path, entry);
@@ -9419,7 +9419,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) !== "pdf"), 8);
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) === "pdf"), 2);
       if (cachePath && pending.length && typeof adapter?.write === "function") {
-        try { await adapter.write(cachePath, JSON.stringify({ version: 2, entries: [...this.libraryGroupingDescriptors] })); }
+        try { await adapter.write(cachePath, JSON.stringify({ version: 3, entries: [...this.libraryGroupingDescriptors] })); }
         catch { /* The in-memory cache and current scan remain usable. */ }
       }
     })();
@@ -9620,14 +9620,14 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (this.libraryCuration && (!this.libraryCuration.loaded || this.libraryCuration.error)) return [];
     return (Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [])
       // A snapshot with any newly hidden member has stale title/summary/stats: wait for a fresh scan.
-      .filter(group => group.groupingVersion === 2 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
+      .filter(group => group.groupingVersion === 3 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
       .map(group => ({ ...group, favorite: this.libraryCuration ? this.libraryCuration.favorite(group) : !!group.favorite }));
   }
 
   serializeArticleLibraryGroups(groups) {
     return (Array.isArray(groups) ? groups : []).map((group) => ({
       id: group.id,
-      groupingVersion: 2,
+      groupingVersion: 3,
       roles: group.roles || {},
       groupType: group.groupType,
       groupPath: group.groupPath,
@@ -9709,7 +9709,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
           this.isFile(noteFile) ? this.fileCacheSignature(noteFile) : "",
         ].join("|");
       });
-    return JSON.stringify({ groupingVersion: 2, roles: group.roles, files, reading });
+    return JSON.stringify({ groupingVersion: 3, roles: group.roles, files, reading });
   }
 
   fileCacheSignature(file) {

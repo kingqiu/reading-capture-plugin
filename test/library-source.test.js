@@ -109,13 +109,41 @@ async function run() {
     first.plugin.manifest = { dir: ".obsidian/plugins/reading-capture" };
     first.plugin.app.vault.adapter = adapter;
     await first.plugin.prepareLibraryGrouping();
-    assert.equal(JSON.parse(saved).version, 2);
+    assert.equal(JSON.parse(saved).version, 3);
     const second = fixture(["Articles/article.md"]);
     second.plugin.manifest = first.plugin.manifest;
     second.plugin.app.vault.adapter = adapter;
     second.plugin.readLibraryGroupingSource = async () => { throw new Error("unexpected reread"); };
     await second.plugin.prepareLibraryGrouping();
     assert.equal(second.plugin.libraryGroupingDescriptors.size, 1);
+  });
+  await test("version two cached identities are rebuilt so episode aliases can join their transcript", async () => {
+    let saved = "";
+    const adapter = { read: async () => saved, write: async (_path, value) => { saved = value; } };
+    const create = () => {
+      const f = fixture(["Articles/episode/article.md", "Articles/episode/transcript.md"]);
+      f.add(f.paths[0], "---\nsource: https://www.youtube.com/watch?v=ExampleA001\nepisode: https://podcast.example.org/p/reliable-teams\n---\n# Reliable Teams");
+      f.add(f.paths[1], "---\npost_url: https://podcast.example.org/p/reliable-teams\n---\n# An Official Episode Transcript");
+      f.plugin.manifest = { dir: ".obsidian/plugins/reading-capture" };
+      f.plugin.app.vault.adapter = adapter;
+      return f;
+    };
+    const first = create();
+    await first.plugin.prepareLibraryGrouping();
+    const stale = JSON.parse(saved);
+    stale.version = 2;
+    const transcript = stale.entries.find(([file]) => file.endsWith("/transcript.md"))[1].value;
+    transcript.identities = {}; transcript.programIdentities = {}; transcript.reliableUrls = [];
+    saved = JSON.stringify(stale);
+    const second = create();
+    let reads = 0;
+    const read = second.plugin.readLibraryGroupingSource.bind(second.plugin);
+    second.plugin.readLibraryGroupingSource = async file => { reads++; return read(file); };
+    await second.plugin.prepareLibraryGrouping();
+    assert.equal(reads, 2);
+    assert.equal(JSON.parse(saved).version, 3);
+    assert.equal(second.plugin.collectArticleLibraryGroups().length, 1);
+    assert.equal(second.plugin.collectArticleLibraryGroups()[0].files.length, 2);
   });
   console.log(`${count} library source tests passed`);
 }

@@ -8,6 +8,8 @@ const unique = values => [...new Set(values)];
 const supportName = name => /(?:readme|(?:^|[._ -])(?:index|notes?|changelog)(?:[._ -]|$)|索引|说明|增量记录)/i.test(stem(name));
 const guideName = name => /(?:reading[-_ ]?guide|解读|导读)/i.test(stem(name));
 const strongTypes = ["arxiv", "doi"];
+const programFields = ["episode", "post_url", "transcript_source"];
+const sourceFields = [["arxiv_id", "arxiv"], ["arxiv", "arxiv"], ["doi", "doi"], ["source", ""], ["source_abs", ""], ["source_url", ""], ["source_page", ""], ["article_url", ""], ["pdf_url", ""], ["original_url", ""], ["canonical_url", ""], ["url", ""], ["source_pdf", ""], ["source_html", ""]];
 const referenceHeading = /(?:参考文献|相关阅读|相关论文|references|bibliography|related works?)/i;
 const plainText = text => String(text || "").replace(/<[^>]*>/g, " ").replace(/&(?:amp|#38);/g, "&").replace(/&(?:quot|#34);/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&(?:nbsp|#160);/g, " ").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
 const titleKey = text => plainText(text).normalize("NFKC").toLowerCase().replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[^\p{L}\p{N}]/gu, "");
@@ -51,6 +53,19 @@ function identity(value, preferred = "") {
   return null;
 }
 
+function specificSourceUrl(value) {
+  const pair = identity(value);
+  if (pair?.[0] !== "url") return "";
+  try {
+    const url = new URL(pair[1]);
+    // Channel/home/playlist pages identify a publisher or collection, not an episode.
+    if (!url.pathname.replace(/\//g, "") || /^\/(?:@|channel\/|c\/|user\/|playlist(?:\/|$))/i.test(url.pathname)
+      || /^\/(?:episodes?|podcasts?|shows?|series)\/?$/i.test(url.pathname)
+      || /\/(?:license|copying|terms|privacy)(?:\.(?:md|txt|html?))?\/?$/i.test(url.pathname)) return "";
+    return pair[1];
+  } catch { return ""; }
+}
+
 function scalarFrontmatter(text) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text));
   const result = {};
@@ -89,9 +104,13 @@ function sourceLinks(text) {
     if (referenceSection) continue;
     const plain = line.replace(/[*`]/g, "").replace(/^\s*[-+>\d.)\s]+/, "");
     const sourceLine = /^(?:来源|原文(?:链接|地址|来源)?|原始来源|原始资料|原论文|论文身份|source(?:s)?|original(?: source)?|本地(?:原文)?\s*PDF)\s*[：:]/i.test(plain);
+    const transcriptLine = /^(?:(?:官方|本地)(?:英文)?逐字稿|(?:official|local|original)(?:\s+(?:timestamped|english))*\s+transcript)(?:\s*\([^)]*\))?\s*[：:]/i.test(plain);
     for (const link of linksOnLine(line)) {
       const explicit = /^(?:本地(?:原文)?\s*PDF|(?:打开)?原(?:文|始)?\s*PDF(?:[（(]本地[）)])?|原文|原始来源|local\s*(?:original\s*)?PDF|original(?:\s+(?:paper|source|PDF))?)$/i.test(link.label.trim());
-      if (sourceSection || sourceLine || explicit) {
+      const transcript = (/^(?:(?:官方|本地)(?:英文)?逐字稿|(?:official|local|original)(?:\s+(?:timestamped|english))*\s+transcript)$/i.test(link.label.trim())
+        && (transcriptLine || /^(?:节目信息|节目资料|episode(?:\s+(?:information|sources))?)\s*[：:]/i.test(plain) || plain.startsWith(`[${link.label}](`)))
+        || (transcriptLine && /^(?:local copy|本地副本)$/i.test(link.label.trim()) && !/^[a-z][a-z\d+.-]*:/i.test(link.target));
+      if (sourceSection || sourceLine || explicit || transcript) {
         if (/^https?:\/\//i.test(link.target)) external.push(link.target);
         else result.push(link.target);
       }
@@ -110,6 +129,8 @@ function describeFile(file, text, metadata = {}) {
   const raw = String(text || "");
   const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
   const identities = {};
+  const programIdentities = {};
+  let ambiguousProgramSource = false;
   const originUrls = [];
   const sources = sourceLinks(text);
   const links = sources.local;
@@ -124,13 +145,29 @@ function describeFile(file, text, metadata = {}) {
     if (pair) identities[pair[0]] = unique([...(identities[pair[0]] || []), pair[1]]);
     return pair;
   };
-  for (const [field, preferred] of [["arxiv_id", "arxiv"], ["arxiv", "arxiv"], ["doi", "doi"], ["source", ""], ["source_abs", ""], ["source_url", ""], ["source_page", ""], ["article_url", ""], ["pdf_url", ""], ["original_url", ""], ["canonical_url", ""], ["url", ""], ["source_pdf", ""], ["source_html", ""]]) {
+  for (const [field, preferred] of sourceFields) {
     const values = Array.isArray(fm[field]) ? fm[field] : [fm[field]];
     for (const value of values) {
       if (typeof value !== "string") continue;
       const pair = addIdentity(value, preferred);
       if (!pair && /^source_/.test(field) && value.trim()) links.push(value.trim());
     }
+  }
+  for (const field of programFields) {
+    const value = fm[field];
+    // Fresh unsupported list/object declarations must not silently lose their
+    // other episodes and then attach to the first matching source.
+    const declaration = new RegExp(`^${field}:[ \\t]*(.*)$`, "m").exec(raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || "");
+    if (Array.isArray(value) || (declaration && (!declaration[1].trim() || /^[\[{|>]/.test(declaration[1].trim())))) {
+      ambiguousProgramSource = true; continue;
+    }
+    if (typeof value !== "string") continue;
+    if ((value.match(/https?:\/\//gi) || []).length > 1) { ambiguousProgramSource = true; continue; }
+    const url = specificSourceUrl(value);
+    if (!url) continue;
+    addIdentity(url);
+    const type = field === "transcript_source" ? "transcript" : "episode";
+    programIdentities[type] = unique([...(programIdentities[type] || []), url]);
   }
   const titles = [fm.title, fm.original_title, fm.originalTitle, fm.paper_title].filter(value => typeof value === "string");
   const originalTitles = [fm.original_title, fm.originalTitle, fm.paper_title].filter(value => typeof value === "string");
@@ -222,6 +259,14 @@ function describeFile(file, text, metadata = {}) {
     if (!pdfInlineTitle && /^title\s*:/i.test(lines[0] || "")) titles.push(lines[0].replace(/^title\s*:\s*/i, "").split(/\s+(?:author|date|source)\s*:/i)[0]);
   }
   const role = supportName(file.name || file.path) ? "support" : guideName(file.name || file.path) ? "guide" : "original";
+  const ambiguousSourceDeclaration = role === "support" && sourceFields.some(([field]) => {
+    const value = fm[field];
+    const declaration = new RegExp(`^${field}:[ \\t]*(.*)(?:\\r?\\n([ \\t]+[^\\r\\n]*))?`, "m").exec(raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || "");
+    return (value && typeof value === "object") || (declaration && (/^[\[{|>]/.test(declaration[1].trim())
+      || (!declaration[1].trim() && declaration[2]?.trim())));
+  });
+  const videos = unique((identities.url || []).flatMap(url => /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]+)$/.exec(url)?.[1] || []));
+  if (videos.length) programIdentities.video = videos;
   const filenameLanguage = /(?:^|[._-])(zh|en)(?:[-_]cn)?(?:[._-]|$)/i.exec(stem(file.path))?.[1]?.toLowerCase();
   const language = String(fm.language || fm.lang || filenameLanguage || "").toLowerCase().split(/[-_]/)[0];
   const sourceLanguage = String(fm.source_language || fm.original_language || "").toLowerCase().split(/[-_]/)[0];
@@ -235,7 +280,7 @@ function describeFile(file, text, metadata = {}) {
   const thread = /(?:#\s*Thread\b|推文串|推文数量)/i.test(body.slice(0, 500));
   const threadLinks = thread ? unique(body.match(/https?:\/\/t\.co\/[a-z\d]+/gi) || []) : [];
   const threadTimes = thread ? unique(Array.from(body.matchAll(/^\s*#{2,4}[^\n]*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/gm), match => match[1])) : [];
-  return { identities, sourceIdentities, sourceLinks: unique(links), role,
+  return { identities, sourceIdentities, sourceLinks: unique(links), role, programIdentities, ambiguousProgramSource, ambiguousSourceDeclaration: !!ambiguousSourceDeclaration,
     titles: unique(titles.map(usefulTitle).filter(Boolean)), language, sourceLanguage,
     family: fileFamily(file.path), reliableUrls: unique(format === "markdown" ? identities.url || [] : reliableUrls), independent,
     originUrls: unique(originUrls), originalTitles: unique(originalTitles.map(usefulTitle).filter(Boolean)),
@@ -266,14 +311,27 @@ function groupFiles(files, options) {
     const entries = unsorted.sort((a, b) => a.file.path.localeCompare(b.file.path));
     const groups = entries.map(entry => ({ entries: [entry], reasons: {} }));
     const owner = new Map(entries.map((entry, i) => [entry.file.path, groups[i]]));
+    const identityEntries = group => {
+      const core = group.entries.filter(entry => entry.descriptor.role !== "support");
+      // A support-only candidate must be checked against its own declarations.
+      // Once attached, its aliases never become the core work's identity.
+      return core.length ? core : group.entries;
+    };
     const identities = group => {
       const values = {};
-      for (const entry of group.entries) {
-        if (entry.descriptor.role === "support") continue;
+      for (const entry of identityEntries(group)) {
         for (const [type, ids] of Object.entries(entry.descriptor.identities || {})) values[type] = unique([...(values[type] || []), ...ids]);
       }
       return values;
     };
+    const programIds = group => {
+      const values = {};
+      for (const entry of identityEntries(group)) for (const [type, ids] of Object.entries(entry.descriptor.programIdentities || {})) {
+        values[type] = unique([...(values[type] || []), ...ids]);
+      }
+      return values;
+    };
+    const ambiguousProgramEntries = new Set();
     const shared = (left, right, types) => types.some(type => (left[type] || []).some(id => right[type]?.includes(id)));
     const translationEvidence = (a, b) => a.entries.some(left => b.entries.some(right => {
       const x = left.descriptor, y = right.descriptor;
@@ -316,13 +374,17 @@ function groupFiles(files, options) {
     const conflicts = (a, b) => {
       const left = identities(a), right = identities(b);
       if ([a, b].some(group => group.entries.some(entry => entry.descriptor.readError))) return true;
+      if ([a, b].some(group => group.entries.some(entry => entry.descriptor.ambiguousProgramSource || entry.descriptor.ambiguousSourceDeclaration || ambiguousProgramEntries.has(entry)))) return true;
       if ([a, b].some(group => group.entries.some(entry => entry.descriptor.independent))
         && !a.entries.every(x => b.entries.every(y => x.physicalDirectory === y.physicalDirectory && stem(x.file.path) === stem(y.file.path)))) return true;
       // A DOI/arXiv mismatch is decisive; multiple URLs can be aliases of one
       // work. URL differences still require corroboration before joining.
       if (strongTypes.some(type => (left[type] || []).length > 1 || (right[type] || []).length > 1)) return true;
       if (strongTypes.some(type => left[type] && right[type] && !shared(left, right, [type]))) return true;
-      const reliable = group => unique(group.entries.flatMap(entry => entry.descriptor.reliableUrls === undefined ? entry.descriptor.identities?.url || [] : entry.descriptor.reliableUrls));
+      const programsLeft = programIds(a), programsRight = programIds(b);
+      if (["video", "episode"].some(type => (programsLeft[type] || []).length > 1 || (programsRight[type] || []).length > 1
+        || (programsLeft[type] && programsRight[type] && !shared(programsLeft, programsRight, [type])))) return true;
+      const reliable = group => unique(identityEntries(group).flatMap(entry => entry.descriptor.reliableUrls === undefined ? entry.descriptor.identities?.url || [] : entry.descriptor.reliableUrls));
       return reliable(a).length && reliable(b).length && !shared(left, right, ["url"])
         && !shared(left, right, strongTypes) && !translationEvidence(a, b) && !formatCopyEvidence(a, b);
     };
@@ -352,6 +414,14 @@ function groupFiles(files, options) {
       if (peers.filter(other => kind(other.file.path) === "markdown").length > 1) continue;
       for (const other of peers) join(owner.get(entry.file.path), owner.get(other.file.path), "same-stem-format");
     }
+    // A transcript with one page alias must not pick the first of two different
+    // videos claiming that page. Compute ambiguity before any identity joins.
+    const ambiguousPrograms = [];
+    for (const group of current().filter(group => Object.keys(programIds(group)).length)) {
+      const matches = current().filter(other => other !== group && other.entries.some(coreMarkdown) && sharesIdentity(group, other) && !conflicts(group, other));
+      if (matches.some(a => matches.some(b => a !== b && conflicts(a, b)))) ambiguousPrograms.push(...group.entries);
+    }
+    for (const entry of ambiguousPrograms) ambiguousProgramEntries.add(entry);
     for (const a of entries.filter(entry => entry.descriptor.role !== "support")) {
       for (const b of entries.filter(entry => entry.descriptor.role !== "support")) {
         const left = owner.get(a.file.path), right = owner.get(b.file.path);
@@ -432,19 +502,27 @@ function groupFiles(files, options) {
       const local = targets.get(entry);
       let candidates = unique(local.map(target => owner.get(target.file.path)));
       let reason = "unique-local-work-sidecar";
-      // A declared original arXiv/DOI source can identify a sidecar's one work
-      // even without a local link. Citations and theme navigation are not
-      // source identities; unresolved or additional sources still reject it.
+      // Explicit paper IDs or concrete source URLs can identify one local work.
+      // All declarations must belong to that work; a sidecar cannot introduce
+      // a foreign alias or bridge its multiple sources together.
       const external = entry.descriptor.sourceIdentities || {};
-      if (!local.length && !unresolvedSources.has(entry)
-        && strongTypes.some(type => external[type]?.length === 1)
-        && strongTypes.every(type => (external[type] || []).length <= 1)) {
+      const ownSources = entry.descriptor.identities || {};
+      const declared = {};
+      for (const values of [external, ownSources]) for (const [type, ids] of Object.entries(values)) declared[type] = unique([...(declared[type] || []), ...ids]);
+      const agreesWith = group => {
+        const target = identities(group);
+        return Object.entries(declared).every(([type, ids]) => ids.every(id => target[type]?.includes(id)));
+      };
+      if (!local.length && !unresolvedSources.has(entry) && Object.keys(declared).length
+        && strongTypes.every(type => (declared[type] || []).length <= 1)
+        && (strongTypes.some(type => declared[type]?.length === 1) || (declared.url || []).some(specificSourceUrl))) {
         candidates = current().filter(group => group.entries.some(item => coreMarkdown(item) && item.physicalDirectory === entry.physicalDirectory)
-          && shared(external, identities(group), strongTypes) && !hasForeignSources(entry, group));
+          && agreesWith(group) && !hasForeignSources(entry, group) && !conflicts(owner.get(entry.file.path), group));
         reason = "unique-source-work-sidecar";
       }
       if (candidates.length !== 1 || candidates[0] === owner.get(entry.file.path)) continue;
       if (!candidates[0].entries.some(coreMarkdown) || local.some(target => target.descriptor.role === "support") || hasForeignSources(entry, candidates[0])) continue;
+      if (!agreesWith(candidates[0])) continue;
       // Explicit identity on a sidecar, if present, must also agree with its owner.
       const ownIdentity = { entries: [{ ...entry, descriptor: { ...entry.descriptor, role: "original" } }] };
       if (conflicts(ownIdentity, candidates[0])) continue;
