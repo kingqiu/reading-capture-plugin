@@ -109,7 +109,7 @@ async function run() {
     first.plugin.manifest = { dir: ".obsidian/plugins/reading-capture" };
     first.plugin.app.vault.adapter = adapter;
     await first.plugin.prepareLibraryGrouping();
-    assert.equal(JSON.parse(saved).version, 3);
+    assert.equal(JSON.parse(saved).version, 4);
     const second = fixture(["Articles/article.md"]);
     second.plugin.manifest = first.plugin.manifest;
     second.plugin.app.vault.adapter = adapter;
@@ -117,7 +117,7 @@ async function run() {
     await second.plugin.prepareLibraryGrouping();
     assert.equal(second.plugin.libraryGroupingDescriptors.size, 1);
   });
-  await test("version two cached identities are rebuilt so episode aliases can join their transcript", async () => {
+  await test("older cached identities are rebuilt so episode aliases can join their transcript", async () => {
     let saved = "";
     const adapter = { read: async () => saved, write: async (_path, value) => { saved = value; } };
     const create = () => {
@@ -131,19 +131,30 @@ async function run() {
     const first = create();
     await first.plugin.prepareLibraryGrouping();
     const stale = JSON.parse(saved);
-    stale.version = 2;
     const transcript = stale.entries.find(([file]) => file.endsWith("/transcript.md"))[1].value;
     transcript.identities = {}; transcript.programIdentities = {}; transcript.reliableUrls = [];
-    saved = JSON.stringify(stale);
-    const second = create();
-    let reads = 0;
-    const read = second.plugin.readLibraryGroupingSource.bind(second.plugin);
-    second.plugin.readLibraryGroupingSource = async file => { reads++; return read(file); };
-    await second.plugin.prepareLibraryGrouping();
-    assert.equal(reads, 2);
-    assert.equal(JSON.parse(saved).version, 3);
-    assert.equal(second.plugin.collectArticleLibraryGroups().length, 1);
-    assert.equal(second.plugin.collectArticleLibraryGroups()[0].files.length, 2);
+    for (const version of [2, 3]) {
+      saved = JSON.stringify({ ...stale, version });
+      const second = create();
+      let reads = 0;
+      const read = second.plugin.readLibraryGroupingSource.bind(second.plugin);
+      second.plugin.readLibraryGroupingSource = async file => { reads++; return read(file); };
+      await second.plugin.prepareLibraryGrouping();
+      assert.equal(reads, 2, `cache version ${version} must be rebuilt`);
+      assert.equal(JSON.parse(saved).version, 4);
+      const groups = second.plugin.collectArticleLibraryGroups();
+      assert.equal(groups.length, 1);
+      assert.equal(groups[0].files.length, 2);
+    }
+  });
+  await test("startup skips old cards until the current grouping has been built", async () => {
+    const f = fixture(["Articles/story/article.md"]);
+    await f.plugin.buildArticleLibraryGroups();
+    const snapshot = f.plugin.getArticleLibrarySnapshot();
+    assert.equal(snapshot.length, 1);
+    assert.equal(snapshot[0].groupingVersion, 4);
+    f.plugin.articleLibrarySnapshot = snapshot.map(card => ({ ...card, groupingVersion: 3 }));
+    assert.equal(f.plugin.getArticleLibrarySnapshot().length, 0);
   });
   console.log(`${count} library source tests passed`);
 }

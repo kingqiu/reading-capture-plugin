@@ -22,6 +22,7 @@ const ALWAYS_EXCLUDED_LIBRARY_ROOTS = [
 
 const ARTICLE_LIBRARY_ROOTS_PLACEHOLDER = ["Articles", "Reading", "Sources"].join("\n");
 const ARTICLE_LIBRARY_CACHE_VERSION = 2;
+const ARTICLE_LIBRARY_GROUPING_VERSION = 4;
 const DIAGNOSTIC_LOG_PATH = "Reading Capture/diagnostics/diagnostic-log.md";
 const DIAGNOSTIC_REPORT_PATH = "Reading Capture/diagnostics/diagnostic-report.md";
 const DIAGNOSTIC_LOG_MAX_CHARS = 120000;
@@ -9369,7 +9370,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
         if (cachePath && typeof adapter?.read === "function") {
           try {
             const cache = JSON.parse(await adapter.read(cachePath));
-            if (cache.version === 3 && Array.isArray(cache.entries)) {
+            if (cache.version === ARTICLE_LIBRARY_GROUPING_VERSION && Array.isArray(cache.entries)) {
               for (const [path, entry] of cache.entries) {
                 if (typeof path === "string" && typeof entry?.signature === "string" && entry.value && !entry.readError) {
                   this.libraryGroupingDescriptors.set(path, entry);
@@ -9419,7 +9420,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) !== "pdf"), 8);
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) === "pdf"), 2);
       if (cachePath && pending.length && typeof adapter?.write === "function") {
-        try { await adapter.write(cachePath, JSON.stringify({ version: 3, entries: [...this.libraryGroupingDescriptors] })); }
+        try { await adapter.write(cachePath, JSON.stringify({ version: ARTICLE_LIBRARY_GROUPING_VERSION, entries: [...this.libraryGroupingDescriptors] })); }
         catch { /* The in-memory cache and current scan remain usable. */ }
       }
     })();
@@ -9458,16 +9459,21 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       if (!group.files.length) continue;
       group.files.sort((left, right) => left.path.localeCompare(right.path));
       group.versions = group.files
-        .map((file) => ({
-          path: file.path,
-          name: file.name,
-          kind: sourceKindFromPath(file.path),
-          role: group.roles?.[file.path]?.role || "original",
-          label: group.roles?.[file.path]?.label || this.articleVersionLabel(file.name),
-          priority: group.roles?.[file.path]?.role === "support" ? 200
-            : group.roles?.[file.path]?.role === "guide" && sourceKindFromPath(file.path) === "markdown" ? 0 : this.articleVersionRank(file.name),
-          mtime: file.stat && file.stat.mtime ? file.stat.mtime : 0,
-        }))
+        .map((file) => {
+          const kind = sourceKindFromPath(file.path);
+          const details = group.roles?.[file.path] || {};
+          const role = details.role || "original";
+          const rank = this.articleVersionRank(file.name);
+          let priority = rank;
+          if (role === "support") priority = 200;
+          if (role === "guide" && kind === "markdown") priority = 0;
+          if (role === "transcript") priority = 70 + rank;
+          return {
+            path: file.path, name: file.name, kind, role, priority,
+            label: details.label || this.articleVersionLabel(file.name),
+            mtime: file.stat?.mtime || 0,
+          };
+        })
         .sort((left, right) => left.priority - right.priority || (left.kind === "html" && right.kind === "html"
           ? left.path.localeCompare(right.path) : left.name.localeCompare(right.name)));
       group.bestVersion = group.versions.find(version => version.kind === "markdown" && version.role !== "support")
@@ -9620,14 +9626,14 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     if (this.libraryCuration && (!this.libraryCuration.loaded || this.libraryCuration.error)) return [];
     return (Array.isArray(this.articleLibrarySnapshot) ? this.articleLibrarySnapshot : [])
       // A snapshot with any newly hidden member has stale title/summary/stats: wait for a fresh scan.
-      .filter(group => group.groupingVersion === 3 && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
+      .filter(group => group.groupingVersion === ARTICLE_LIBRARY_GROUPING_VERSION && !group.files.some(file => this.libraryCuration?.hidden(file.path)))
       .map(group => ({ ...group, favorite: this.libraryCuration ? this.libraryCuration.favorite(group) : !!group.favorite }));
   }
 
   serializeArticleLibraryGroups(groups) {
     return (Array.isArray(groups) ? groups : []).map((group) => ({
       id: group.id,
-      groupingVersion: 3,
+      groupingVersion: ARTICLE_LIBRARY_GROUPING_VERSION,
       roles: group.roles || {},
       groupType: group.groupType,
       groupPath: group.groupPath,
@@ -9709,7 +9715,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
           this.isFile(noteFile) ? this.fileCacheSignature(noteFile) : "",
         ].join("|");
       });
-    return JSON.stringify({ groupingVersion: 3, roles: group.roles, files, reading });
+    return JSON.stringify({ groupingVersion: ARTICLE_LIBRARY_GROUPING_VERSION, roles: group.roles, files, reading });
   }
 
   fileCacheSignature(file) {

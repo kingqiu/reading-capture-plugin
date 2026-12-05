@@ -1,5 +1,5 @@
-// A library card represents one work and its local reading materials. Directory
-// membership limits the search; citations and navigation never create membership.
+// One card owns one captured work. In a dedicated capture folder the folder
+// supplies provenance; shared shelves require evidence for each relationship.
 const parent = path => String(path).slice(0, String(path).lastIndexOf("/"));
 const leaf = path => String(path).split("/").pop();
 const stem = path => leaf(path).replace(/\.[^.]+$/, "").toLowerCase();
@@ -66,6 +66,39 @@ function specificSourceUrl(value) {
   } catch { return ""; }
 }
 
+function isCaptureFolder(directory, entries, groups) {
+  const root = entries[0].info.sourceRoot;
+  if (!directory.startsWith(root + "/")) return false;
+  const ancestors = directory.slice(root.length + 1).split("/").slice(0, -1);
+  const shelf = /^(?:\d{4}(?:[-_]?\d{2}){0,2}|分类|专题|主题|归档|合集|栏目|节目|文章|collections?|categories|archives?|series|shows?|topics?|episodes?|articles?)$/i;
+  if (ancestors.some(section => !shelf.test(section))) return false;
+  const name = leaf(directory);
+  const dated = /^(?:\d{4}-\d{2}-\d{2}|\d{8})[-_ ]+(.+)$/.exec(name);
+  const subject = (dated?.[1] || name).trim();
+  if (!/[\p{L}]/u.test(subject) || /(?:合集|汇总|分类目录|资料库|索引库)$|(?:^|[-_ ])(?:collections?|projects?|archives?|categories|roundups?|inbox|misc)(?:$|[-_ ])/i.test(subject)
+    || /^(?:资料|文章|论文|节目|播客|视频|收集|索引|主题|附件|备份|归档|草稿|研究|材料|目录|清单|精选|drafts?|episodes?|articles?|papers?|themes?|topics?|sources?|materials?|notes?|attachments?|versions?|pdf|html|assets)(?:[-_ ]*(?:合集|资料|索引|汇总|collection|archive|\d+))*$/i.test(subject)) return false;
+  const key = titleKey(subject);
+  const matchesTitle = entries.some(({descriptor}) => descriptor.programIdentities?.video?.includes(name)
+    || (key.length >= 6 && descriptor.titles?.includes(key)));
+  const descriptive = !!dated || (key.length >= 6 && /[\p{L}\d][-_ ][\p{L}\d]/u.test(subject))
+    || /[\u3400-\u9fff]{4}/.test(subject);
+  if (!matchesTitle && !descriptive) return false;
+  // A source explicitly dedicated to articles/episodes is itself provenance.
+  // In a general-purpose vault root require an editorial document plus a
+  // recognisable material role. A thematic research directory can own many
+  // independent papers even if its name happens to include a date.
+  if (/^(?:youtube|podcasts?|(?:[\w-]+[_-])?articles?)$/i.test(leaf(root))) return true;
+  const local = entries.filter(entry => entry.physicalDirectory === directory);
+  const editorial = local.filter(entry => kind(entry.file.path) === "markdown" && entry.descriptor.materialRole === "original");
+  const primary = groups.map(group => group.entries.filter(entry => editorial.includes(entry))).filter(files => files.length);
+  if (!primary.length) return false;
+  if (primary.length > 1 && !primary[0].flatMap(entry => entry.descriptor.titles).some(title =>
+    primary.every(files => files.some(entry => entry.descriptor.titles.includes(title))))) return false;
+  return matchesTitle || local.some(entry => entry.descriptor.materialRole === "transcript"
+    || (/^(?:original|source|paper)\.pdf$/i.test(entry.file.name) && editorial.some(article =>
+      entry.descriptor.titles?.some(title => article.descriptor.titles?.includes(title)))));
+}
+
 function scalarFrontmatter(text) {
   const block = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text));
   const result = {};
@@ -89,20 +122,36 @@ function linksOnLine(line) {
 }
 
 function sourceLinks(text) {
-  const result = [], external = [];
+  const result = [], external = [], program = [];
   const body = String(text).replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
-  let sourceSection = false, referenceSection = false, fenced = false;
+  let sourceSection = false, referenceDepth = 0, fenced = false;
   for (const line of body.split(/\r?\n/)) {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
     if (fenced) continue;
-    const heading = /^\s*#{1,6}\s+(.+)/.exec(line);
+    const heading = /^\s*(#{1,6})\s+(.+)/.exec(line);
     if (heading) {
-      const title = heading[1].replace(/[*`]/g, "").trim();
+      const title = heading[2].replace(/[*`]/g, "").trim();
       sourceSection = /^(?:来源|原文|原始来源|原始资料|source(?:s)?|original(?: source)?)(?:\s*[：:]|\s*$)/i.test(title);
-      referenceSection = referenceHeading.test(title);
+      if (referenceDepth && heading[1].length <= referenceDepth) referenceDepth = 0;
+      if (!referenceDepth && referenceHeading.test(title)) referenceDepth = heading[1].length;
     }
-    if (referenceSection) continue;
+    if (referenceDepth) continue;
     const plain = line.replace(/[*`]/g, "").replace(/^\s*[-+>\d.)\s]+/, "");
+    const table = /^\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$/.exec(line);
+    const field = table ? table[1].replace(/[*`]/g, "").trim() : /^([^：:]+)[：:]/.exec(plain)?.[1].trim();
+    if (/^(?:源论文|原论文|本地原文|(?:本地|论文)\s*PDF|local\s+(?:original|paper|PDF))(?:\s*[（(]\d+\s*(?:页|pages?)[)）])?$/i.test(field || "")) {
+      const value = table ? table[2] : line;
+      for (const match of value.matchAll(/`([^`\n]+\.(?:pdf|md|html?))`/gi)) {
+        if (!/^[a-z][a-z\d+.-]*:/i.test(match[1])) result.push(match[1]);
+      }
+      external.push(...(value.match(/https?:\/\/[^\s<>`\])"']+/g) || []));
+    }
+    if (/^(?:(?:原)?(?:节目|视频|播客)(?:来源|链接|地址)|原节目收听地址|(?:episode|podcast|video)\s+(?:source|link))\s*[：:]/i.test(plain)) {
+      for (const url of plain.match(/https?:\/\/[^\s<>\])"'，。；）]+/g) || []) {
+        const source = specificSourceUrl(url);
+        if (source) program.push(source);
+      }
+    }
     const sourceLine = /^(?:来源|原文(?:链接|地址|来源)?|原始来源|原始资料|原论文|论文身份|source(?:s)?|original(?: source)?|本地(?:原文)?\s*PDF)\s*[：:]/i.test(plain);
     const transcriptLine = /^(?:(?:官方|本地)(?:英文)?逐字稿|(?:official|local|original)(?:\s+(?:timestamped|english))*\s+transcript)(?:\s*\([^)]*\))?\s*[：:]/i.test(plain);
     for (const link of linksOnLine(line)) {
@@ -117,7 +166,7 @@ function sourceLinks(text) {
     }
     if (sourceSection || sourceLine) external.push(...(plain.match(/https?:\/\/[^\s<>\])"']+/g) || []));
   }
-  return { local: unique(result), external: unique(external) };
+  return { local: unique(result), external: unique(external), program: unique(program) };
 }
 
 function describeFile(file, text, metadata = {}) {
@@ -135,12 +184,21 @@ function describeFile(file, text, metadata = {}) {
   const sources = sourceLinks(text);
   const links = sources.local;
   const sourceIdentities = {};
+  const publisherHosts = new Set();
+  const usableIdentity = (value, preferred = "") => {
+    const pair = identity(value, preferred);
+    if (pair?.[0] === "url" && !specificSourceUrl(value)) {
+      try { publisherHosts.add(new URL(pair[1]).hostname); } catch {}
+      return null;
+    }
+    return pair;
+  };
   for (const source of sources.external) {
-    const pair = identity(source);
+    const pair = usableIdentity(source);
     if (pair) sourceIdentities[pair[0]] = unique([...(sourceIdentities[pair[0]] || []), pair[1]]);
   }
   const addIdentity = (value, preferred = "") => {
-    const pair = identity(value, preferred);
+    const pair = usableIdentity(value, preferred);
     if (/^https?:\/\//i.test(String(value || ""))) originUrls.push(String(value));
     if (pair) identities[pair[0]] = unique([...(identities[pair[0]] || []), pair[1]]);
     return pair;
@@ -150,9 +208,17 @@ function describeFile(file, text, metadata = {}) {
     for (const value of values) {
       if (typeof value !== "string") continue;
       const pair = addIdentity(value, preferred);
-      if (!pair && /^source_/.test(field) && value.trim()) links.push(value.trim());
+      if (!pair && /^source_/.test(field) && value.trim() && !/^https?:\/\//i.test(value)) links.push(value.trim());
     }
   }
+  for (const url of sources.program) addIdentity(url);
+  if (typeof fm.video_id === "string" && /^[\w-]{11}$/.test(fm.video_id)) addIdentity(`https://www.youtube.com/watch?v=${fm.video_id}`);
+  // Some exporters put provenance in the leading HTML comment. Only the
+  // labelled source identifies the document; “linked from” is a citation.
+  const exportSource = /^\s*<!--\s*(?:original\s+)?source\s*:\s*(https?:\/\/[^\s;<>]+)/i.exec(body);
+  if (exportSource) addIdentity(exportSource[1]);
+  const resourceDocument = !!(fm.type && typeof fm.resource === "string" && specificSourceUrl(fm.resource));
+  if (resourceDocument) addIdentity(fm.resource);
   for (const field of programFields) {
     const value = fm[field];
     // Fresh unsupported list/object declarations must not silently lose their
@@ -259,6 +325,14 @@ function describeFile(file, text, metadata = {}) {
     if (!pdfInlineTitle && /^title\s*:/i.test(lines[0] || "")) titles.push(lines[0].replace(/^title\s*:\s*/i, "").split(/\s+(?:author|date|source)\s*:/i)[0]);
   }
   const role = supportName(file.name || file.path) ? "support" : guideName(file.name || file.path) ? "guide" : "original";
+  const documentType = String(fm.type || "");
+  const filename = stem(file.name || file.path);
+  const maintenance = /^(?:status|install(?:ation)?|maintenance|changelog|license|contributing|todo|维护(?:说明|记录|日志)?|安装说明|变更记录|状态记录)(?:[._-](?:en|zh)(?:-cn)?)?$/.test(filename);
+  const ownResearch = /^(?:[-*>\s]*)(?:研究方法|methodology)\s*[*：:\s]+[^\n]*(?:[2-9]\d*\s*(?:个|类|份)?\s*独立来源|multiple independent sources|[2-9]\d*\s+independent sources)/im.test(body);
+  const transcript = format === "markdown" && !/(?:blog|article|解读|导读)/i.test(documentType + " " + filename)
+    && (/(?:transcript|逐字稿|转写稿|字幕稿)/i.test(documentType + " " + filename) || /(?:[（(](?:机器)?转写稿[)）]|官方逐字稿与章节索引)/.test(titles[0] || ""));
+  const sourceList = format === "markdown" && /^(?:sources?|资料来源|来源清单)(?:[._-](?:en|zh)(?:-cn)?)?$/.test(filename);
+  const referenceSheet = links.length > 0 && /(?:速查表|^checklist$|quick[-_ ]reference(?:[-_ ]sheet)?$)/i.test(filename);
   const ambiguousSourceDeclaration = role === "support" && sourceFields.some(([field]) => {
     const value = fm[field];
     const declaration = new RegExp(`^${field}:[ \\t]*(.*)(?:\\r?\\n([ \\t]+[^\\r\\n]*))?`, "m").exec(raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || "");
@@ -281,6 +355,9 @@ function describeFile(file, text, metadata = {}) {
   const threadLinks = thread ? unique(body.match(/https?:\/\/t\.co\/[a-z\d]+/gi) || []) : [];
   const threadTimes = thread ? unique(Array.from(body.matchAll(/^\s*#{2,4}[^\n]*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})/gm), match => match[1])) : [];
   return { identities, sourceIdentities, sourceLinks: unique(links), role, programIdentities, ambiguousProgramSource, ambiguousSourceDeclaration: !!ambiguousSourceDeclaration,
+    materialRole: transcript ? "transcript" : sourceList || referenceSheet ? "support" : role,
+    separateFromFolder: maintenance || resourceDocument || ownResearch,
+    publisherHosts: [...publisherHosts],
     titles: unique(titles.map(usefulTitle).filter(Boolean)), language, sourceLanguage,
     family: fileFamily(file.path), reliableUrls: unique(format === "markdown" ? identities.url || [] : reliableUrls), independent,
     originUrls: unique(originUrls), originalTitles: unique(originalTitles.map(usefulTitle).filter(Boolean)),
@@ -467,7 +544,8 @@ function groupFiles(files, options) {
         link = link.split("|")[0].split("#")[0].trim();
         if (!link || /^[a-z][a-z\d+.-]*:/i.test(link)) { unresolvedSources.add(entry); continue; }
         const candidates = unique([normalizePath(link), normalizePath(directory + "/" + link)]);
-        const matches = entries.filter(other => other !== entry && candidates.some(path => other.file.path === path || (!/\.(?:md|pdf|html?)$/i.test(path) && other.file.path === path + ".md")));
+        const matches = entries.filter(other => other !== entry && (candidates.some(path => other.file.path === path || (!/\.(?:md|pdf|html?)$/i.test(path) && other.file.path === path + ".md"))
+          || (/^(?:~\/|\/)/.test(link) && link.endsWith("/" + other.file.path))));
         if (matches.length === 1) result.push(matches[0]);
         else unresolvedSources.add(entry);
       }
@@ -539,12 +617,54 @@ function groupFiles(files, options) {
         }
       }
     }
+    // A direct, single-capture folder supplies the default owner for its local
+    // material, including newly named manuscripts that have no frontmatter.
+    // Test the whole set before joining: an unidentified file cannot become
+    // the tie-breaker between two incompatible works sharing a folder.
+    if (isCaptureFolder(directory, entries, current())) {
+      const material = current().filter(group => group.entries.some(entry => entry.descriptor.role !== "support" || entry.descriptor.materialRole === "transcript")
+        && group.entries.every(entry =>
+        entry.physicalDirectory === directory && !entry.descriptor.independent && !entry.descriptor.separateFromFolder && !entry.descriptor.readError
+        && !entry.descriptor.ambiguousProgramSource && !entry.descriptor.ambiguousSourceDeclaration
+        && !ambiguousProgramEntries.has(entry) && !ambiguousTargets.has(entry) && !unresolvedSources.has(entry)));
+      const localEntries = new Set(material.flatMap(group => group.entries));
+      const candidates = material.filter(group => group.entries.every(entry =>
+        targets.get(entry).every(target => localEntries.has(target))
+        && Object.values(entry.descriptor.sourceIdentities || {}).every(ids => ids.length <= 1)));
+      // A labelled source in a section can disprove folder membership even
+      // when it was insufficient to identify that file on a shared shelf.
+      const folderClaims = group => {
+        const claims = identities(group);
+        for (const entry of identityEntries(group)) for (const [type, ids] of Object.entries(entry.descriptor.sourceIdentities || {})) {
+          claims[type] = unique([...(claims[type] || []), ...ids]);
+        }
+        return claims;
+      };
+      const compatible = (a, b) => {
+        if (conflicts(a, b)) return false;
+        const left = folderClaims(a), right = folderClaims(b);
+        if (strongTypes.some(type => left[type]?.length && right[type]?.length && !shared(left, right, [type]))) return false;
+        if (shared(left, right, ["url", ...strongTypes]) || translationEvidence(a, b) || formatCopyEvidence(a, b)) return true;
+        if (left.url?.length && right.url?.length) return false;
+        // Publisher pages can qualify competing origin declarations but are
+        // never positive evidence that two articles are the same work.
+        const publishers = (group, claims) => unique([...group.entries.flatMap(entry => entry.descriptor.publisherHosts || []),
+          ...(claims.url || []).flatMap(url => { try { return [new URL(url).hostname]; } catch { return []; } })]);
+        const leftHosts = publishers(a, left), rightHosts = publishers(b, right);
+        return !leftHosts.length || !rightHosts.length || leftHosts.some(host => rightHosts.includes(host));
+      };
+      if (candidates.length > 1 && candidates.every((a, i) => candidates.slice(i + 1).every(b => compatible(a, b)))) {
+        const primary = candidates.find(group => group.entries.some(coreMarkdown));
+        if (primary) for (const group of candidates) join(primary, group, "single-work-folder");
+      }
+    }
     for (const group of current()) {
       group.entries.sort((a, b) => a.file.path.localeCompare(b.file.path));
       const core = group.entries.filter(coreMarkdown);
-      const guide = core.find(entry => entry.descriptor.role === "guide");
+      const guide = core.find(entry => entry.descriptor.role === "guide" && entry.descriptor.materialRole !== "transcript");
       const original = core.find(entry => /^article\.md$/i.test(entry.file.name));
-      const anchor = original || guide || core[0] || group.entries.find(entry => kind(entry.file.path) === "markdown") || group.entries[0];
+      const article = core.find(entry => !["support", "transcript"].includes(entry.descriptor.materialRole));
+      const anchor = original || guide || article || core[0] || group.entries.find(entry => kind(entry.file.path) === "markdown") || group.entries[0];
       const canonicalCount = core.filter(entry => canonical(entry.file.name)).length;
       const familyCount = current().filter(candidate => candidate.entries.some(entry => coreMarkdown(entry) && canonical(entry.file.name))).length;
       const legacyDirectory = canonicalCount > 1 && familyCount === 1;
@@ -552,10 +672,11 @@ function groupFiles(files, options) {
       const groupType = multipleMarkdown ? "directory" : "single-file";
       const roles = {};
       for (const entry of group.entries) {
-        let role = entry.descriptor.role;
+        let role = ["support", "transcript"].includes(entry.descriptor.materialRole) ? entry.descriptor.materialRole : entry.descriptor.role;
         if (kind(entry.file.path) === "html" && role !== "support") role = "format";
         roles[entry.file.path] = {
           role, reason: group.reasons[entry.file.path] || "independent-file",
+          ...(role === "transcript" ? { label: "逐字稿" } : {}),
           ...(role === "support" ? { label: "附属资料" } : role === "guide" ? { label: kind(entry.file.path) === "markdown" ? "阅读解读" : "网页副本" } : role === "format" ? { label: "网页副本" } : kind(entry.file.path) === "pdf" && /^paper\.pdf$/i.test(entry.file.name) && group.entries.some(coreMarkdown) ? { label: "原文 PDF" } : {}),
         };
       }

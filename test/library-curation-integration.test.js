@@ -61,6 +61,114 @@ async function run() {
       }
     }
   });
+  await test("episode cards use the editorial title and open the article ahead of the transcript", async () => {
+    const video = "https://www.youtube.com/watch?v=ExampleA001";
+    const page = "https://podcast.example.org/p/meeting-assistant";
+    const audio = "https://www.xiaoyuzhoufm.com/episode/0123456789abcdef01234567";
+    const cases = [
+      {
+        directory: "2026-12-03_节目_会议助手_ExampleA001",
+        article: "会议助手进了会议室.md", title: "会议助手听到了什么？",
+        transcript: "会议助手_官方逐字稿与章节索引.md",
+        sourceLine: `**节目来源**：[官方节目页](${page}) · [YouTube 视频](${video})。`,
+        text: `---\nsource: ${video}\n---\n# 官方逐字稿与章节索引\n[节目官方页](${page})\n[00:30](${video}&t=30s)`,
+      },
+      {
+        directory: "2026-12-03_访谈_嘉宾_年终复盘",
+        article: "嘉宾的飞书工作台和设计系统.md", title: "一千个项目怎样找到过期记录？",
+        transcript: "00_对话嘉宾_逐字稿.md",
+        sourceLine: `**节目来源**：年终访谈。原节目收听地址：[小宇宙单集页面](${audio})。`,
+        text: `---\nsource: ${audio}\ntype: podcast-transcript\n---\n# 对话嘉宾（机器转写稿）\n**00:00** 主持人开场。`,
+      },
+    ];
+    const f = fixture([]);
+    for (const item of cases) {
+      const base = `Articles/${item.directory}`;
+      // The source credit comes after the article. An unrelated talk is cited inline.
+      const body = Array.from({ length: 50 }, (_, i) => `段落 ${i + 1}`).join("\n\n");
+      f.add(`${base}/${item.transcript}`, item.text);
+      f.add(`${base}/${item.article}`, `# ${item.title}\n\n另见[另一场演讲](https://youtu.be/ExampleB002)。\n\n${body}\n\n${item.sourceLine}`);
+    }
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, cases.length);
+    for (const item of cases) {
+      const card = groups.find(group => group.bestVersion.name === item.article);
+      assert.ok(card, `expected to open ${item.article}`);
+      assert.equal(card.title, item.title);
+      assert.deepEqual(Array.from(card.versions, version => version.name).sort(), [item.article, item.transcript].sort());
+    }
+  });
+  await test("a dated topic folder owns its unlabelled documents while the source root and date bucket do not", async () => {
+    const f = fixture([]);
+    for (const directory of ["Articles", "Articles/2026-12-03", "Articles/2026-12-03_团队工作流"]) {
+      f.add(`${directory}/现场手记.md`, "# 从会议到交付\n团队从具体案例开始讨论。");
+      f.add(`${directory}/问答记录.md`, "# 下一步会发生什么？\n这是当天留下的问答。");
+    }
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    const pathSets = Array.from(groups, group => Array.from(group.files, file => file.path).sort().join("|")).sort();
+    assert.deepEqual(pathSets, [
+      "Articles/现场手记.md", "Articles/问答记录.md",
+      "Articles/2026-12-03/现场手记.md", "Articles/2026-12-03/问答记录.md",
+      ["Articles/2026-12-03_团队工作流/现场手记.md", "Articles/2026-12-03_团队工作流/问答记录.md"].sort().join("|"),
+    ].sort());
+  });
+  await test("an undated episode folder owns its article and transcript without source metadata", async () => {
+    const f = fixture([]);
+    const directory = "Articles/the-meeting-assistant";
+    const article = f.add(`${directory}/meeting-recap.md`, "# What a meeting assistant hears\nThe guest explains how to capture a decision.");
+    const transcript = f.add(`${directory}/00_访谈逐字稿.md`, "# 访谈逐字稿\n**00:00** 主持人：欢迎参加今天的访谈。");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 1);
+    assert.deepEqual(Array.from(groups[0].files, file => file.path).sort(), [article.path, transcript.path].sort());
+    assert.equal(groups[0].bestVersion.path, article.path);
+    assert.equal(groups[0].title, "What a meeting assistant hears");
+  });
+  await test("a transcript-only episode opens the Chinese version first", async () => {
+    const f = fixture(["Articles/2026-12-03_访谈/transcript.md", "Articles/2026-12-03_访谈/transcript_zh.md"]);
+    const header = "---\nsource: https://www.youtube.com/watch?v=ExampleA001\ntype: podcast-transcript\n---\n";
+    f.add(f.paths[0], header + "# Original transcript");
+    f.add(f.paths[1], header + "# 中文逐字稿");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].versions.length, 2);
+    assert.equal(groups[0].bestVersion.path, f.paths[1]);
+  });
+  await test("an episode folder inside a date bucket does not absorb sibling articles", async () => {
+    const f = fixture([]);
+    const date = "Articles/2026-12-03";
+    const episode = `${date}/the-meeting-assistant`;
+    const article = f.add(`${episode}/会议助手.md`, "# 会议助手访谈\n嘉宾介绍了他的会议助手。");
+    const transcript = f.add(`${episode}/00_逐字稿.md`, "# 会议实录\n**00:00** 欢迎参加访谈。");
+    const first = f.add(`${date}/当日另一篇.md`, "# 如何核对收据");
+    const second = f.add(`${date}/随笔.md`, "# 论读书");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    const members = Array.from(groups, group => Array.from(group.files, file => file.path).sort().join("|")).sort();
+    assert.deepEqual(members, [[article.path, transcript.path].sort().join("|"), first.path, second.path].sort());
+  });
+  await test("unidentified documents cannot bridge two distinct episodes inside one capture folder", async () => {
+    const f = fixture([]);
+    const base = "Articles/2026-12-03_同场访谈";
+    const videoA = "https://www.youtube.com/watch?v=ExampleA001";
+    const videoB = "https://www.youtube.com/watch?v=ExampleB002";
+    f.add(`${base}/一期.md`, `# 一期访谈\n**节目来源**：[本期视频](${videoA})`);
+    f.add(`${base}/一期_逐字稿.md`, `---\nsource: ${videoA}\ntype: podcast-transcript\n---\n# 一期的文字版`);
+    f.add(`${base}/二期.md`, `---\nsource: ${videoB}\n---\n# 另一期访谈`);
+    f.add(`${base}/补记.md`, "# 未标来源的笔记\n可能关联两次访谈中的任何一次。");
+    const groups = await f.plugin.buildArticleLibraryGroups();
+    const members = Array.from(groups, group => Array.from(group.files, file => file.name).sort().join("|")).sort();
+    assert.deepEqual(members, [["一期.md", "一期_逐字稿.md"].sort().join("|"), "二期.md", "补记.md"].sort());
+    const article = `${base}/一期.md`;
+    const transcript = `${base}/一期_逐字稿.md`;
+    const card = groups.find(group => group.files.some(file => file.path === article));
+    f.record(transcript, "Records/transcript.md");
+    await assert.rejects(f.plugin.prepareLibraryDeletion(card.id, transcript), /已有阅读记录/);
+    const before = await f.plugin.prepareLibraryDeletion(card.id);
+    assert.deepEqual(Array.from(before.sourcePaths).sort(), [article, transcript].sort());
+    await f.plugin.setLibraryHidden([transcript], true, card.id);
+    const after = await f.plugin.prepareLibraryDeletion(card.id);
+    assert.deepEqual(Array.from(after.sourcePaths), [article]);
+    assert.equal(after.recordPaths.length, 0);
+  });
   await test("notes, indexes, arbitrary dot suffixes and unrelated articles are never merged", async () => {
     for (const extra of ["README.md", "说明.md", "index.md", "another-topic.md", "article.notes.md", "article.en.readme.md", "article.zh-CN-notes.md"]) {
       const f = fixture(["article.md", "article.zh-CN.md", extra].map(name => `Articles/story/${name}`));

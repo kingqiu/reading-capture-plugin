@@ -18,6 +18,30 @@ test("a local source plus foreign or unresolved source is not a unique work", ()
     assert.equal(result.length, 2, other);
   }
 });
+test("a labelled local paper table identifies one work, respecting bibliographies and multiple targets", () => {
+  const files = {
+    "Articles/topic/source.pdf": "arXiv: 2611.10001", "Articles/topic/second.pdf": "arXiv: 2611.10002",
+    "Articles/topic/article.md": paper("2611.10001"),
+  };
+  const row = "| 论文 PDF（71 页） | `~/Obsidian/Articles/topic/source.pdf` |";
+  for (const [body, belongs] of [
+    [row, true],
+    [`## 参考文献\n### 相关论文资料\n${row}`, false],
+    [row + "\n| 论文 PDF | `second.pdf` |", false],
+    ["| 论文 PDF | `source.pdf` 和 `second.pdf` |", false],
+    ["| 相关链接 | `source.pdf` |", false],
+  ]) {
+    const result = groups({ ...files, "Articles/topic/checklist.md": "# Companion checklist\n" + body });
+    const expected = [["source.pdf", "article.md"], ["second.pdf"]];
+    if (belongs) expected[0].push("checklist.md"); else expected.push(["checklist.md"]);
+    assertMembers(result, expected);
+    if (belongs) {
+      const roles = result.find(group => group.files.length === 3).roles;
+      assert.equal(roles["Articles/topic/checklist.md"].role, "support");
+      assert.equal(roles["Articles/topic/source.pdf"].role, "original");
+    }
+  }
+});
 test("the original remote identity can corroborate one local work", () => {
   const result = groups({ "Articles/topic/paper.md": paper("1234.56789"), "Articles/topic/index.md": "来源：[[paper]] [原始来源](https://arxiv.org/pdf/1234.56789v2)" });
   assert.equal(result.length, 1);
@@ -410,6 +434,62 @@ const otherEpisodeVideo = "https://www.youtube.com/watch?v=ExampleB002";
 const episodePage = "https://podcast.example.org/p/reliable-team-workflows";
 const otherEpisodePage = "https://podcast.example.org/p/choosing-team-tools";
 const episodeHeader = (video = episodeVideo, page = episodePage) => `---\nsource: ${video}\nepisode: ${page}\nguest: Example Guest\n---\n`;
+test("a late episode credit identifies the work even in a mixed source root", () => {
+  const paragraphs = Array.from({ length: 50 }, (_, i) => `Section ${i + 1}: What the guest said.`).join("\n\n");
+  assertMembers(groups({
+    "Articles/first.md": `# First conversation\nSee also [a different talk](${otherEpisodeVideo}).\n\n${paragraphs}\n\n**节目来源**：[官方节目页](${episodePage}) · [YouTube 视频](${episodeVideo})。`,
+    "Articles/first-transcript.md": `---\nsource: ${episodeVideo}\ntype: podcast-transcript\n---\n# The first interview`,
+    "Articles/other.md": `---\nsource: ${otherEpisodeVideo}\n---\n# A different talk`,
+  }), [["first.md", "first-transcript.md"], ["other.md"]]);
+});
+test("a source section contradicting a capture's own video keeps the works separate", () => {
+  assertMembers(groups({
+    "Articles/2026-12-03_Team-interview/first.md": `---\nsource: ${episodeVideo}\n---\n# First conversation`,
+    "Articles/2026-12-03_Team-interview/second.md": `# A different talk\n## 来源\n[原文](${otherEpisodeVideo})`,
+    "Articles/2026-12-03_Team-interview/unidentified.md": "# An unidentified document",
+  }), [["first.md"], ["second.md"], ["unidentified.md"]]);
+});
+test("two publishers' original documents stay distinct inside the same research topic", () => {
+  const folder = "Articles/2026-04-17_开放标准_文档研究";
+  assertMembers(groups({
+    [`${folder}/v1_20260417_标准解读.md`]: "# 开放标准解读\n\n**来源**：https://standard.example.org\n**日期**：2026-04-17",
+    [`${folder}/v1_20260417_实现文档.md`]: "# 工具官方文档\n\n**来源**：https://docs.example.com/tools\n**日期**：2026-04-17",
+  }), [["v1_20260417_标准解读.md"], ["v1_20260417_实现文档.md"]]);
+});
+test("a multi-source comparison and its PDF form a separate work beside the original report", () => {
+  assertMembers(groups({
+    "Articles/2026-12-03_Market-report/article.md": "# The local market\nAn original field report.",
+    "Articles/2026-12-03_Market-report/article.zh-CN.md": "# 本地市场实录",
+    "Articles/2026-12-03_Market-report/cross_country_comparison.md":
+      "# 三地市场对比报告\n\n**研究日期**：2026-12-03\n**研究方法**：基于原报道 + 地区刊物甲 + 地区刊物乙等 3 个独立来源综合。",
+    "Articles/2026-12-03_Market-report/cross_country_comparison.pdf": "三地市场对比报告",
+  }), [["article.md", "article.zh-CN.md"], ["cross_country_comparison.md", "cross_country_comparison.pdf"]]);
+});
+test("a spec and independently identified resource examples are separate reading objects", () => {
+  const folder = "Articles/20261203_Example-data-spec";
+  const table = id => `---\ntype: BigQuery Table\nresource: https://bigquery.googleapis.com/v2/projects/example/datasets/sample/tables/${id}\ntitle: ${id} table definition\n---\n# Example table`;
+  assertMembers(groups({
+    [`${folder}/SPEC.md`]: "# An example data specification",
+    [`${folder}/sample-events_.md`]: table("events_*"),
+    [`${folder}/sample-sessions.md`]: table("sessions"),
+  }), [["SPEC.md"], ["sample-events_.md"], ["sample-sessions.md"]]);
+});
+test("an exported manual's provenance distinguishes its source from the post that linked it", () => {
+  const post = "https://x.com/example/status/1812345678901234567";
+  const manual = "https://docs.google.com/document/d/example-manual/edit";
+  assertMembers(groups({
+    "Articles/20261203_Agent-handbook/article.md": `---\nsource: ${post}\n---\n# My observations on the handbook\nSome notes after reading [the manual](${manual}).`,
+    "Articles/20261203_Agent-handbook/handbook.md": `<!-- Source: ${manual} ; linked from ${post} ; exported as Markdown -->\n\n# Building reliable software\nA practical handbook.`,
+  }), [["article.md"], ["handbook.md"]]);
+});
+test("capture instructions and maintenance logs remain standalone in a dated subject folder", () => {
+  assertMembers(groups({
+    "Articles/2026-12-03_Project-interview/article.md": "# Project interview",
+    "Articles/2026-12-03_Project-interview/article.zh-CN.md": "# 项目访谈译文",
+    "Articles/2026-12-03_Project-interview/README.md": "# 使用说明\n文件归档流程。",
+    "Articles/2026-12-03_Project-interview/维护记录.md": "# 维护记录\n记录文件重命名和格式调整。",
+  }), [["article.md", "article.zh-CN.md"], ["README.md"], ["维护记录.md"]]);
+});
 test("one episode keeps its two Chinese editions, English notes and official transcript together", () => {
   assertMembers(groups({
     "Articles/episode/article.zh-CN.md": episodeHeader() + "# 团队怎样设计可靠工作流",
