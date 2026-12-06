@@ -7,7 +7,7 @@ const pluginDir = path.join(root, "plugin");
 const distDir = path.join(root, "dist");
 const packageDir = path.join(distDir, "reading-capture");
 const zipPath = path.join(distDir, "reading-capture.zip");
-const runtimeFiles = ["THIRD-PARTY-NOTICES.md", "main.js", "manifest.json", "styles.css", "reading-core.js", "creation-workflow.js", "skill-registry.js", "skill-runner.js", "skill-manager.js"];
+const runtimeFiles = ["THIRD-PARTY-NOTICES.md", "main.js", "manifest.json", "styles.css", "reading-core.js", "creation-workflow.js", "skill-registry.js", "skill-runner.js", "skill-manager.js", "english-dictionary.tsv.gz", "english-dictionary-LICENSE.txt"];
 const coreRequireLine = 'const core = require("./reading-core");';
 const creationWorkflowRequireLine = 'const creationWorkflow = require("./creation-workflow");';
 const skillRegistryRequireLine = 'const skillRegistry = require("./skill-registry");';
@@ -69,7 +69,7 @@ function buildBundledMain() {
     platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],
   }).outputFiles[0].text;
   let integratedMain = main;
-  for (const moduleName of ["library-curation", "library-curation-ui", "library-grouping"]) {
+  for (const moduleName of ["library-curation", "library-curation-ui", "library-grouping", "english-reading"]) {
     const bundled = require("esbuild").buildSync({
       entryPoints: [path.join(pluginDir, `${moduleName}.js`)], bundle: true, write: false,
       platform: "node", format: "cjs", target: "es2020", external: ["obsidian"],

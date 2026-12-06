@@ -7,6 +7,7 @@ let pdfFactory;
 const context = {
   module: { exports: {} }, console, setTimeout, clearTimeout, Uint8Array,
   require(name) {
+    if (name === "./english-reading") return { renderEntry: async () => {} };
     if (name === "obsidian") return {
       ItemView: class {}, Plugin: class {}, PluginSettingTab: class {}, Modal: class {},
       loadPdfJs: async () => ({ getDocument: options => pdfFactory(options) }),

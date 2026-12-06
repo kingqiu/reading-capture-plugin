@@ -19,6 +19,7 @@ class Modal {
 const sandbox = {
   module: { exports: {} }, console, setTimeout, clearTimeout,
   require(name) {
+    if (name === "./english-reading") return { renderEntry: async () => {} };
     if (name === "obsidian") return {
       ItemView: class {}, Plugin: class {}, PluginSettingTab: class {}, Modal,
       Notice: class {}, normalizePath: value => value.replace(/\\/g, "/"),

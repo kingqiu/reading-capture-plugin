@@ -4,6 +4,7 @@ const core = require("./reading-core");
 const creationWorkflow = require("./creation-workflow");
 const skillRegistry = require("./skill-registry");
 const libraryGrouping = require("./library-grouping");
+const englishReading = require("./english-reading");
 
 const READER_VIEW_TYPE = "reading-capture-reader";
 const ARTICLE_LIBRARY_VIEW_TYPE = "reading-capture-library";
@@ -26,7 +27,7 @@ const ARTICLE_LIBRARY_GROUPING_VERSION = 4;
 const DIAGNOSTIC_LOG_PATH = "Reading Capture/diagnostics/diagnostic-log.md";
 const DIAGNOSTIC_REPORT_PATH = "Reading Capture/diagnostics/diagnostic-report.md";
 const DIAGNOSTIC_LOG_MAX_CHARS = 120000;
-const RUNTIME_FILE_NAMES = ["manifest.json", "main.js", "styles.css", "reading-core.js", "creation-workflow.js", "skill-registry.js", "skill-runner.js", "skill-manager.js"];
+const RUNTIME_FILE_NAMES = ["manifest.json", "main.js", "styles.css", "reading-core.js", "creation-workflow.js", "skill-registry.js", "skill-runner.js", "skill-manager.js", "english-dictionary.tsv.gz", "english-dictionary-LICENSE.txt"];
 const TOPIC_MINER_ROOT = "Learning/reading-notes/topic-miner";
 const TOPIC_MINER_FEEDBACK_PATH = `${TOPIC_MINER_ROOT}/feedback.jsonl`;
 const TOPIC_MINER_CURRENT_PATH = `${TOPIC_MINER_ROOT}/current.json`;
@@ -943,6 +944,8 @@ class ReadingCaptureSettingTab extends PluginSettingTab {
       .setName("已隐藏文件")
       .setDesc("管理从知见录隐藏的文件。支持搜索、逐项和批量恢复，原文及阅读记录始终保留。")
       .addButton(button => button.setButtonText("管理隐藏文件").onClick(() => this.plugin.openLibraryVisibility()));
+    containerEl.createEl("h3", { text: "英文精读模型" });
+    englishReading.renderModelSettings(containerEl.createDiv({ cls: "rc-english-model-settings" }), this.plugin);
     containerEl.createEl("h3", { text: "创作工作流" });
     new Setting(containerEl)
       .setName("创作项目目录")
@@ -1007,14 +1010,19 @@ class ReadingCaptureReaderView extends ItemView {
     return "highlighter";
   }
 
-  async setSource(sourcePath, annotationId = "") {
+  async setSource(sourcePath, annotationId = "", englishOptions = {}) {
     this.sourcePath = sourcePath;
+    this.englishOptions = englishOptions;
     this.pendingAnnotationId = annotationId || "";
     await this.render();
   }
 
   async onOpen() {
     await this.render();
+  }
+
+  async onClose() {
+    this.englishCleanup?.();
   }
 
   getSourceFile() {
@@ -3194,6 +3202,7 @@ class ReadingCaptureReaderView extends ItemView {
 
   async render() {
     const container = this.containerEl.children[1];
+    this.englishCleanup?.();
     container.empty();
     container.addClass("reading-capture-reader");
 
@@ -3221,8 +3230,11 @@ class ReadingCaptureReaderView extends ItemView {
     const captureButton = actions.createEl("button", { text: "记录选中内容" });
     captureButton.addClass("mod-cta");
     captureButton.addEventListener("click", () => this.captureSelection(sourceFile));
-    const sidebarButton = actions.createEl("button", { text: this.sidebarCollapsed ? "显示标注" : "隐藏标注" });
+    const sidebarButton = actions.createEl("button", { text: this.englishOptions?.english
+      ? (this.sidebarCollapsed ? "展开侧栏" : "收起侧栏")
+      : (this.sidebarCollapsed ? "显示标注" : "隐藏标注") });
     sidebarButton.addEventListener("click", async () => {
+      if (this.englishToggleSidebar?.()) return;
       this.sidebarCollapsed = !this.sidebarCollapsed;
       await this.renderKeepingScroll();
     });
@@ -3244,18 +3256,15 @@ class ReadingCaptureReaderView extends ItemView {
     this.indexReaderImages(body);
     this.renderReaderFooter(footer, markdown, body);
     const annotations = await this.applyHighlights(body, sourceFile);
-    this.renderSidebar(sidebar, annotations, sourceFile);
-    this.bindHighlightInteractions(body, tooltip, sidebar, annotations);
+    const annotationPane = englishReading.attachReader(this, { sourceFile, body, actions, sidebar, workspace, sidebarButton });
+    this.renderSidebar(annotationPane, annotations, sourceFile);
+    this.bindHighlightInteractions(body, tooltip, annotationPane, annotations);
     if (this.pendingAnnotationId) {
       const annotationId = this.pendingAnnotationId;
       this.pendingAnnotationId = "";
       this.activateAnnotation(annotationId, true);
     }
 
-    body.addEventListener("mouseup", () => {
-      const selection = window.getSelection();
-      if (!selection || !selection.toString().trim()) return;
-    });
     body.addEventListener("contextmenu", (event) => {
       const image = event.target && event.target.closest ? event.target.closest("img") : null;
       if (image && body.contains(image)) {
@@ -4314,11 +4323,7 @@ class ReadingCaptureLibraryView extends ItemView {
     openNote.addEventListener("click", async () => {
       if (!selected.stats.readingNotePath) return;
       const noteFile = this.plugin.app.vault.getAbstractFileByPath(selected.stats.readingNotePath);
-      const sourceFile = selected.bestVersion ? this.plugin.app.vault.getAbstractFileByPath(selected.bestVersion.path) : null;
-      await this.plugin.openReadingRecord(
-        this.plugin.isFile(noteFile) ? noteFile : this.plugin.makeFileRef(selected.stats.readingNotePath),
-        this.plugin.isFile(sourceFile) ? sourceFile : null
-      );
+      await this.plugin.openReadingRecord(this.plugin.isFile(noteFile) ? noteFile : this.plugin.makeFileRef(selected.stats.readingNotePath));
     });
 
     const exportPdf = actions.createEl("button", { cls: "reading-capture-library-export-pdf", text: "导出 PDF" });
@@ -4327,6 +4332,7 @@ class ReadingCaptureLibraryView extends ItemView {
     exportPdf.prepend(exportIcon);
     exportPdf.disabled = this.isLoading || !selected.versions.some((version) => version.kind === "markdown" || version.kind === "pdf");
     exportPdf.addEventListener("click", () => this.plugin.openPdfExport(selected));
+    void englishReading.renderEntry(actions, this, selected);
 
     detail.createEl("h3", { text: "版本" });
     let versions = detail.createDiv({ cls: "reading-capture-library-version-list" });
@@ -4357,15 +4363,22 @@ class ReadingCaptureLibraryView extends ItemView {
       setIcon(remove, "trash-2");
       remove.disabled = true;
       remove.addEventListener("click", () => this.requestDeletion(selected, version.path));
-      deleteButtons.push({ button: remove, path: version.path, row });
+      deleteButtons.push({ button: remove, path: version.path, row, versionActions });
     }
     this.plugin.libraryReadingAssociations().then(({ bySource }) => {
-      for (const { button, path, row } of deleteButtons) {
+      for (const { button, path, row, versionActions } of deleteButtons) {
         const hasRecord = (bySource.get(path)?.size || 0) > 0;
         setIcon(button, hasRecord ? "lock-keyhole" : "trash-2");
         button.disabled = hasRecord || this.isLoading;
         button.title = hasRecord ? "已有阅读记录，不能单独删除" : "删除此文件（移入回收站）";
-        if (hasRecord) row.createEl("small", { cls: "reading-capture-library-delete-reason", text: "已有阅读记录，不能单独删除" });
+        if (hasRecord) {
+          row.createEl("small", { cls: "reading-capture-library-delete-reason", text: "已有阅读记录，不能单独删除" });
+          const recordPath = [...bySource.get(path)][0];
+          if (recordPath !== selected.stats.readingNotePath) {
+            const record = versionActions.createEl("button", { text: "阅读记录" });
+            record.addEventListener("click", () => this.plugin.openReadingRecord(this.plugin.makeFileRef(recordPath)));
+          }
+        }
       }
     }).catch(() => {
       for (const { button, row } of deleteButtons) {
@@ -4457,7 +4470,7 @@ class ReadingCaptureRecordView extends ItemView {
     this.markdown = await this.plugin.readText(this.notePath);
     if (!this.sourcePath) this.sourcePath = normalizePath(this.plugin.readFrontmatterValue(this.markdown, "source_vault_path") || "");
     this.sourceTitle = this.plugin.readFrontmatterValue(this.markdown, "source_title") || this.sourcePath || this.notePath;
-    this.items = this.plugin.parseAnnotationsFromReadingNote(this.markdown);
+    this.items = [...this.plugin.parseAnnotationsFromReadingNote(this.markdown), ...englishReading.parseExpressions(this.markdown)];
     const first = this.groupedRecords().flatMap((group) => group.items)[0];
     if (!this.activeAnnotationId || !this.items.some((item) => item.id === this.activeAnnotationId)) {
       this.activeAnnotationId = first ? first.id : "";
@@ -4475,6 +4488,7 @@ class ReadingCaptureRecordView extends ItemView {
   }
 
   recordGroupKey(item) {
+    if (item.type === "expression") return "expression";
     if (this.plugin.annotationMatchesFilter(item, "topic")) return "topic";
     if (this.plugin.annotationMatchesFilter(item, "fact")) return "fact";
     if (this.plugin.annotationMatchesFilter(item, "image")) return "image";
@@ -4487,6 +4501,7 @@ class ReadingCaptureRecordView extends ItemView {
       { key: "fact", label: "事实待核查", cls: "is-fact" },
       { key: "thought", label: "标注想法", cls: "is-thought" },
       { key: "image", label: "图片", cls: "is-image" },
+      { key: "expression", label: "已保存的表达", cls: "is-expression" },
     ];
   }
 
@@ -4625,9 +4640,9 @@ class ReadingCaptureRecordView extends ItemView {
         const meta = card.createDiv({ cls: "reading-capture-record-card-meta" });
         meta.createEl("span", { cls: `reading-capture-type-pill ${group.cls}`, text: this.plugin.annotationLabel(item) });
         if (this.plugin.shortTime(item.time)) meta.createEl("span", { text: this.plugin.shortTime(item.time) });
-        const text = item.note || item.quote || item.mediaAlt || item.mediaSrc || "未命名记录";
+        const text = item.expression || item.note || item.quote || item.mediaAlt || item.mediaSrc || "未命名记录";
         card.createEl("h3", { text: this.recordTitle(text) });
-        const body = item.note && item.quote ? item.quote : item.note || item.quote || item.mediaAlt || item.mediaSrc || "";
+        const body = item.meaning || (item.note && item.quote ? item.quote : item.note || item.quote || item.mediaAlt || item.mediaSrc || "");
         if (body) card.createEl("p", { text: this.plugin.previewSelectedText(body) });
         card.createEl("button", { text: "..." });
         card.addEventListener("click", () => this.setActiveAnnotation(item.id));
@@ -4664,8 +4679,14 @@ class ReadingCaptureRecordView extends ItemView {
         else detailPane.createEl("small", { text: "图片副本缺失" });
       }
     }
-    detailPane.createEl("h3", { text: "我的想法" });
-    detailPane.createEl("p", { text: item.note || "这条记录还没有补充想法。" });
+    if (item.type === "expression") {
+      detailPane.createEl("h3", { text: item.expression });
+      detailPane.createEl("p", { text: item.meaning });
+    }
+    if (item.type !== "expression" || item.note) {
+      detailPane.createEl("h3", { text: "我的想法" });
+      detailPane.createEl("p", { text: item.note || "这条记录还没有补充想法。" });
+    }
 
     const source = detailPane.createDiv({ cls: "reading-capture-record-source" });
     source.createEl("h3", { text: "来源" });
@@ -4685,10 +4706,10 @@ class ReadingCaptureRecordView extends ItemView {
       await this.plugin.writeClipboardText(item.quote || item.note || "");
       new Notice("已复制引用。");
     });
-    const copyNote = actions.createEl("button", { text: "复制想法" });
+    const copyNote = actions.createEl("button", { text: item.type === "expression" ? "复制释义" : "复制想法" });
     copyNote.addEventListener("click", async () => {
-      await this.plugin.writeClipboardText(item.note || item.quote || "");
-      new Notice("已复制想法。");
+      await this.plugin.writeClipboardText(item.meaning || item.note || item.quote || "");
+      new Notice(item.type === "expression" ? "已复制释义。" : "已复制想法。");
     });
     const markdown = actions.createEl("button", { text: "打开原始 Markdown" });
     markdown.addEventListener("click", () => this.setMode("markdown"));
@@ -4707,7 +4728,8 @@ class ReadingCaptureRecordView extends ItemView {
     }
     const sourceFile = this.app.vault.getAbstractFileByPath(this.sourcePath);
     if (this.plugin.isFile(sourceFile)) {
-      await this.plugin.openReaderForFile(sourceFile, item && item.id ? item.id : "");
+      if (item?.type === "expression") await this.plugin.openReaderForFile(sourceFile, "", { location: item.location });
+      else await this.plugin.openReaderForFile(sourceFile, item && item.id ? item.id : "");
       return;
     }
     await this.plugin.openFile(this.plugin.makeFileRef(this.sourcePath));
@@ -6259,7 +6281,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     this.setLocalSkillRunnerStatus("stopped");
   }
 
-  async openReaderForFile(file, annotationId = "") {
+  async openReaderForFile(file, annotationId = "", englishOptions = {}) {
     if (sourceKindFromPath(file.path) === "html") return this.openHtmlPreview(file.path, annotationId);
     const leaf = this.app.workspace.getLeaf(false);
     await leaf.setViewState({
@@ -6268,7 +6290,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
     });
     const view = leaf.view;
     if (view && typeof view.setSource === "function") {
-      await view.setSource(file.path, annotationId);
+      await view.setSource(file.path, annotationId, englishOptions);
     }
   }
 
@@ -10506,9 +10528,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       htmlAnchor,
       now: this.now(),
     });
-    const original = await this.readText(noteFile.path);
-    const updated = core.appendUnderHeading(original, heading, block);
-    await this.writeText(noteFile.path, this.touchFrontmatter(updated));
+    await this.app.vault.process(noteFile, markdown => this.touchFrontmatter(core.appendUnderHeading(markdown, heading, block)));
     await this.refreshIndexEntry(file, noteFile, "obsidian-plugin");
     new Notice("已保存到阅读记录。");
 
@@ -10685,6 +10705,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
 
   annotationLabel(item) {
     if (!item) return "记录";
+    if (item.type === "expression") return "已保存的表达";
     if (item.mediaType === "image") return item.type === "topic" ? "图片灵感" : item.type === "fact-check" ? "图片待核查" : "图片想法";
     if (this.isTopicSection(item.section) || item.type === "topic") return CREATIVE_IDEA_SECTION;
     if (item.section === "事实待核查" || item.type === "fact-check") return "事实待核查";

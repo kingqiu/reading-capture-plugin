@@ -57,6 +57,12 @@ function loadPluginClass(options = {}) {
       if (name === "./creation-workflow") return creationWorkflow;
       if (name === "./skill-registry") return skillRegistry;
       if (name === "./library-grouping") return require("../plugin/library-grouping");
+      if (name === "./english-reading") return {
+        attachReader: (_view, { sidebar }) => sidebar,
+        parseExpressions: require("../plugin/english-reading-core").parseExpressions,
+        renderEntry: async () => {},
+        renderModelSettings: () => {},
+      };
       if (name === "crypto") return require("crypto");
       if (name === "fs") return require("fs");
       if (name === "os") return require("os");
@@ -184,6 +190,11 @@ function makeFakeApp() {
     },
     async modify(file, content) {
       files.get(file.path).content = content;
+    },
+    async process(file, update) {
+      const entry = files.get(file.path);
+      entry.content = update(entry.content);
+      return entry.content;
     },
     getMarkdownFiles() {
       return [...files.values()].map((entry) => entry.file).filter((file) => file.name.endsWith(".md"));
