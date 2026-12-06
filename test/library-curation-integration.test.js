@@ -123,6 +123,19 @@ async function run() {
     assert.equal(groups[0].bestVersion.path, article.path);
     assert.equal(groups[0].title, "What a meeting assistant hears");
   });
+  await test("a research capture folder owns its PDF and commentary without matching titles or identifiers", async () => {
+    const f = fixture([]);
+    f.plugin.settings.articleLibraryRoots = "Learning/research";
+    const directory = "Learning/research/2026-12-04_Resource-allocation_2612.08123";
+    const markdown = f.add(`${directory}/论文图文精读.md`, "# 资源越多，预算就该越大吗？\n\n原文：*Resource allocation in collaborative systems*。");
+    const html = f.add(`${directory}/论文图文精读.html`, "<title>资源越多，预算就该越大吗？</title>");
+    const pdf = f.add(`${directory}/paper.pdf`, "Resource allocation in collaborative systems\nExample Author");
+    const cards = await f.plugin.buildArticleLibraryGroups();
+    assert.equal(cards.length, 1);
+    assert.deepEqual(Array.from(cards[0].files, file => file.path).sort(), [markdown.path, html.path, pdf.path].sort());
+    assert.equal(cards[0].bestVersion.path, markdown.path);
+    assert.equal(cards[0].roles[pdf.path].reason, "single-work-folder");
+  });
   await test("a transcript-only episode opens the Chinese version first", async () => {
     const f = fixture(["Articles/2026-12-03_访谈/transcript.md", "Articles/2026-12-03_访谈/transcript_zh.md"]);
     const header = "---\nsource: https://www.youtube.com/watch?v=ExampleA001\ntype: podcast-transcript\n---\n";
@@ -169,8 +182,8 @@ async function run() {
     assert.deepEqual(Array.from(after.sourcePaths), [article]);
     assert.equal(after.recordPaths.length, 0);
   });
-  await test("notes, indexes, arbitrary dot suffixes and unrelated articles are never merged", async () => {
-    for (const extra of ["README.md", "说明.md", "index.md", "another-topic.md", "article.notes.md", "article.en.readme.md", "article.zh-CN-notes.md"]) {
+  await test("notes, indexes and arbitrary note suffixes retain their own cards", async () => {
+    for (const extra of ["README.md", "说明.md", "index.md", "article.notes.md", "article.en.readme.md", "article.zh-CN-notes.md"]) {
       const f = fixture(["article.md", "article.zh-CN.md", extra].map(name => `Articles/story/${name}`));
       const groups = f.plugin.collectArticleLibraryGroups();
       assert.equal(groups.length, 2, extra);
@@ -231,7 +244,7 @@ async function run() {
     assert.equal(groups.length, 2); assert.ok(groups.every(g => g.files.length === 1));
   });
   await test("current source text overrides stale metadata when identities change or disappear", async () => {
-    const f = fixture(["Articles/story/original.md", "Articles/story/another.md"]);
+    const f = fixture(["Articles/2026-12-06/original.md", "Articles/2026-12-06/another.md"]);
     f.add(f.paths[0], "---\narxiv_id: 2611.10001\n---\n# Original work");
     f.add(f.paths[1], "---\narxiv_id: 2611.10002\n---\n# Another work");
     const getFileCache = f.plugin.app.metadataCache.getFileCache;
@@ -290,7 +303,7 @@ async function run() {
     assert.equal(f.plugin.collectArticleLibraryGroups().length, 2);
   });
   await test("merging language versions retains favorites, hidden paths and reading records", async () => {
-    const f = fixture(["Articles/story/article.md", "Articles/story/article.zh-CN.md"]);
+    const f = fixture(["Articles/2026-12-06/article.md", "Articles/2026-12-06/article.zh-CN.md"]);
     const recognize = f.plugin.isCanonicalArticleVersionName;
     f.plugin.isCanonicalArticleVersionName = name => name === "article.md";
     const before = await f.plugin.buildArticleLibraryGroups();

@@ -23,7 +23,8 @@ const ALWAYS_EXCLUDED_LIBRARY_ROOTS = [
 
 const ARTICLE_LIBRARY_ROOTS_PLACEHOLDER = ["Articles", "Reading", "Sources"].join("\n");
 const ARTICLE_LIBRARY_CACHE_VERSION = 2;
-const ARTICLE_LIBRARY_GROUPING_VERSION = 4;
+const ARTICLE_LIBRARY_GROUPING_VERSION = 5;
+const ARTICLE_LIBRARY_DESCRIPTOR_VERSION = 4;
 const DIAGNOSTIC_LOG_PATH = "Reading Capture/diagnostics/diagnostic-log.md";
 const DIAGNOSTIC_REPORT_PATH = "Reading Capture/diagnostics/diagnostic-report.md";
 const DIAGNOSTIC_LOG_MAX_CHARS = 120000;
@@ -9392,7 +9393,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
         if (cachePath && typeof adapter?.read === "function") {
           try {
             const cache = JSON.parse(await adapter.read(cachePath));
-            if (cache.version === ARTICLE_LIBRARY_GROUPING_VERSION && Array.isArray(cache.entries)) {
+            if (cache.version === ARTICLE_LIBRARY_DESCRIPTOR_VERSION && Array.isArray(cache.entries)) {
               for (const [path, entry] of cache.entries) {
                 if (typeof path === "string" && typeof entry?.signature === "string" && entry.value && !entry.readError) {
                   this.libraryGroupingDescriptors.set(path, entry);
@@ -9442,7 +9443,7 @@ module.exports = class ReadingCapturePlugin extends Plugin {
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) !== "pdf"), 8);
       await readQueue(pending.filter(file => sourceKindFromPath(file.path) === "pdf"), 2);
       if (cachePath && pending.length && typeof adapter?.write === "function") {
-        try { await adapter.write(cachePath, JSON.stringify({ version: ARTICLE_LIBRARY_GROUPING_VERSION, entries: [...this.libraryGroupingDescriptors] })); }
+        try { await adapter.write(cachePath, JSON.stringify({ version: ARTICLE_LIBRARY_DESCRIPTOR_VERSION, entries: [...this.libraryGroupingDescriptors] })); }
         catch { /* The in-memory cache and current scan remain usable. */ }
       }
     })();

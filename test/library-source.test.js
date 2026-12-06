@@ -153,8 +153,8 @@ async function run() {
     await f.plugin.buildArticleLibraryGroups();
     const snapshot = f.plugin.getArticleLibrarySnapshot();
     assert.equal(snapshot.length, 1);
-    assert.equal(snapshot[0].groupingVersion, 4);
-    f.plugin.articleLibrarySnapshot = snapshot.map(card => ({ ...card, groupingVersion: 3 }));
+    assert.equal(snapshot[0].groupingVersion, 5);
+    f.plugin.articleLibrarySnapshot = snapshot.map(card => ({ ...card, groupingVersion: 4 }));
     assert.equal(f.plugin.getArticleLibrarySnapshot().length, 0);
   });
   console.log(`${count} library source tests passed`);

@@ -94,7 +94,9 @@ async function run() {
   });
   await test("group includes all duplicate and relocated reading records; preserves siblings and attachments", async () => {
     const f = fixture(); f.record(); f.record(f.paths[0], "Records/duplicate.md"); f.record(f.paths[1], "Elsewhere/pdf-note.md");
-    f.add("Articles/story/image.png"); f.add("Articles/story/unrelated.md");
+    f.add(f.paths[0], "---\narxiv_id: 2612.11111\n---\n# Article");
+    f.add("Articles/story/image.png");
+    f.add("Articles/story/unrelated.md", "---\narxiv_id: 2612.22222\n---\n# Another paper");
     const plan = await f.plan();
     assert.equal(plan.sourcePaths.length, 2); assert.equal(plan.recordPaths.length, 3);
     await f.plugin.executeLibraryDeletion(plan);
@@ -108,8 +110,8 @@ async function run() {
     assert.equal(groups.length, 1); assert.equal(groups[0].versions.length, 2);
     assert.equal(groups[0].bestVersion.path, f.paths[0]);
   });
-  await test("multiple unrelated Markdown articles are separate deletion scopes", async () => {
-    const f = fixture(["Articles/folder/alpha.md", "Articles/folder/beta.md", "Articles/folder/alpha.pdf"]);
+  await test("individual articles in a shared date folder are separate deletion scopes", async () => {
+    const f = fixture(["Articles/2026-12-06/alpha.md", "Articles/2026-12-06/beta.md", "Articles/2026-12-06/alpha.pdf"]);
     assert.equal((await f.plan()).sourcePaths.length, 2);
     await f.plugin.executeLibraryDeletion(await f.plan());
     assert.ok(f.files.has(f.paths[1]));

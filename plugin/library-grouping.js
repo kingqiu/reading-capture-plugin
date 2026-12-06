@@ -66,8 +66,7 @@ function specificSourceUrl(value) {
   } catch { return ""; }
 }
 
-function isCaptureFolder(directory, entries, groups) {
-  const root = entries[0].info.sourceRoot;
+function isCaptureFolder(directory, root) {
   if (!directory.startsWith(root + "/")) return false;
   const ancestors = directory.slice(root.length + 1).split("/").slice(0, -1);
   const shelf = /^(?:\d{4}(?:[-_]?\d{2}){0,2}|分类|专题|主题|归档|合集|栏目|节目|文章|collections?|categories|archives?|series|shows?|topics?|episodes?|articles?)$/i;
@@ -75,28 +74,9 @@ function isCaptureFolder(directory, entries, groups) {
   const name = leaf(directory);
   const dated = /^(?:\d{4}-\d{2}-\d{2}|\d{8})[-_ ]+(.+)$/.exec(name);
   const subject = (dated?.[1] || name).trim();
-  if (!/[\p{L}]/u.test(subject) || /(?:合集|汇总|分类目录|资料库|索引库)$|(?:^|[-_ ])(?:collections?|projects?|archives?|categories|roundups?|inbox|misc)(?:$|[-_ ])/i.test(subject)
-    || /^(?:资料|文章|论文|节目|播客|视频|收集|索引|主题|附件|备份|归档|草稿|研究|材料|目录|清单|精选|drafts?|episodes?|articles?|papers?|themes?|topics?|sources?|materials?|notes?|attachments?|versions?|pdf|html|assets)(?:[-_ ]*(?:合集|资料|索引|汇总|collection|archive|\d+))*$/i.test(subject)) return false;
-  const key = titleKey(subject);
-  const matchesTitle = entries.some(({descriptor}) => descriptor.programIdentities?.video?.includes(name)
-    || (key.length >= 6 && descriptor.titles?.includes(key)));
-  const descriptive = !!dated || (key.length >= 6 && /[\p{L}\d][-_ ][\p{L}\d]/u.test(subject))
-    || /[\u3400-\u9fff]{4}/.test(subject);
-  if (!matchesTitle && !descriptive) return false;
-  // A source explicitly dedicated to articles/episodes is itself provenance.
-  // In a general-purpose vault root require an editorial document plus a
-  // recognisable material role. A thematic research directory can own many
-  // independent papers even if its name happens to include a date.
-  if (/^(?:youtube|podcasts?|(?:[\w-]+[_-])?articles?)$/i.test(leaf(root))) return true;
-  const local = entries.filter(entry => entry.physicalDirectory === directory);
-  const editorial = local.filter(entry => kind(entry.file.path) === "markdown" && entry.descriptor.materialRole === "original");
-  const primary = groups.map(group => group.entries.filter(entry => editorial.includes(entry))).filter(files => files.length);
-  if (!primary.length) return false;
-  if (primary.length > 1 && !primary[0].flatMap(entry => entry.descriptor.titles).some(title =>
-    primary.every(files => files.some(entry => entry.descriptor.titles.includes(title))))) return false;
-  return matchesTitle || local.some(entry => entry.descriptor.materialRole === "transcript"
-    || (/^(?:original|source|paper)\.pdf$/i.test(entry.file.name) && editorial.some(article =>
-      entry.descriptor.titles?.some(title => article.descriptor.titles?.includes(title)))));
+  return /[\p{L}]/u.test(subject)
+    && !/(?:合集|汇总|分类目录|资料库|索引库)$|(?:^|[-_ ])(?:collections?|projects?|archives?|categories|roundups?|inbox|misc)(?:$|[-_ ])/i.test(subject)
+    && !/^(?:资料|文章|论文|节目|播客|视频|收集|索引|主题|附件|备份|归档|草稿|研究|材料|目录|清单|精选|drafts?|episodes?|articles?|papers?|themes?|topics?|sources?|materials?|notes?|attachments?|versions?|reports?|pdf|html|assets)(?:[-_ ]*(?:合集|资料|索引|汇总|collection|archive|\d+))*$/i.test(subject);
 }
 
 function scalarFrontmatter(text) {
@@ -621,7 +601,7 @@ function groupFiles(files, options) {
     // material, including newly named manuscripts that have no frontmatter.
     // Test the whole set before joining: an unidentified file cannot become
     // the tie-breaker between two incompatible works sharing a folder.
-    if (isCaptureFolder(directory, entries, current())) {
+    if (isCaptureFolder(directory, entries[0].info.sourceRoot)) {
       const material = current().filter(group => group.entries.some(entry => entry.descriptor.role !== "support" || entry.descriptor.materialRole === "transcript")
         && group.entries.every(entry =>
         entry.physicalDirectory === directory && !entry.descriptor.independent && !entry.descriptor.separateFromFolder && !entry.descriptor.readError
@@ -654,8 +634,8 @@ function groupFiles(files, options) {
         return !leftHosts.length || !rightHosts.length || leftHosts.some(host => rightHosts.includes(host));
       };
       if (candidates.length > 1 && candidates.every((a, i) => candidates.slice(i + 1).every(b => compatible(a, b)))) {
-        const primary = candidates.find(group => group.entries.some(coreMarkdown));
-        if (primary) for (const group of candidates) join(primary, group, "single-work-folder");
+        const primary = candidates.find(group => group.entries.some(coreMarkdown)) || candidates[0];
+        for (const group of candidates) join(primary, group, "single-work-folder");
       }
     }
     for (const group of current()) {

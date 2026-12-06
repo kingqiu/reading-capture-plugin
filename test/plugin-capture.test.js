@@ -603,9 +603,9 @@ async function testArticleLibraryGrouping() {
   const pdf = makeFile("Learning/web/x_articles/20260608_loop/article_zh_enriched.pdf", "");
   const single = makeFile("Learning/research/20260609_single_note.md", "# Single Note\n\nA standalone research article.");
   const nestedSingle = makeFile("Learning/research/single-folder/only.md", "# Nested Single\n\nA standalone article inside a folder.");
-  const firstTopic = makeFile("Learning/research/mixed-topics/first-topic.md", "# First Topic\n\nThis is the first independent article.");
-  const secondTopic = makeFile("Learning/research/mixed-topics/second-topic.md", "# Second Topic\n\nThis is the second independent article.");
-  const secondTopicPdf = makeFile("Learning/research/mixed-topics/second-topic.pdf", "");
+  const firstTopic = makeFile("Learning/research/20260609/first-topic.md", "# First Topic\n\nThis is the first independent article.");
+  const secondTopic = makeFile("Learning/research/20260609/second-topic.md", "# Second Topic\n\nThis is the second independent article.");
+  const secondTopicPdf = makeFile("Learning/research/20260609/second-topic.pdf", "");
   const digest = makeFile("Learning/web/x_articles/digest/digest_20260308_185542.md", "# X 博主最新动态\n\nDigest should not be treated as an article.");
   files.set(enriched.path, { file: enriched, content: "# Loop Enriched\n\nThis is the enriched Chinese version." });
   files.set(original.path, { file: original, content: "# Loop Original\n\nOriginal version." });
@@ -664,21 +664,21 @@ async function testHtmlLibrarySupport() {
   plugin.app = app;
   plugin.settings = { readingRoot: "Notes", articleLibraryRoots: "Articles", articleLibraryExcludeRoots: ".obsidian" };
   const add = (path) => files.set(path, { file: makeFile(path), content: "" });
-  ["Articles/single/note.md", "Articles/single/note.pdf", "Articles/mixed/a.md", "Articles/mixed/b.md",
+  ["Articles/single/note.md", "Articles/single/note.pdf", "Articles/2026-12-06/a.md", "Articles/2026-12-06/b.md",
     "Articles/versions/article.md", "Articles/versions/article_zh.md", "Articles/root.md"].forEach(add);
   const before = plugin.collectArticleLibraryGroups().map((g) => g.id).sort();
-  ["Articles/single/design.html", "Articles/single/child/unrelated.html", "Articles/mixed/a.HTML",
-    "Articles/mixed/unmatched.htm", "Articles/versions/preview.html", "Articles/only/one.html",
+  ["Articles/single/design.html", "Articles/single/child/unrelated.html", "Articles/2026-12-06/a.HTML",
+    "Articles/2026-12-06/unmatched.htm", "Articles/versions/preview.html", "Articles/only/one.html",
     "Articles/only/two.htm", "Articles/root.html"].forEach(add);
   const groups = await plugin.buildArticleLibraryGroups();
   const containing = (path) => groups.find((g) => g.files.some((f) => f.path === path));
   for (const id of before) assert.ok(groups.some((g) => g.id === id), "existing group IDs must remain stable");
-  assert.strictEqual(containing("Articles/single/design.html").bestVersion.path, "Articles/single/design.html", "unmatched HTML needs source evidence, not just a shared directory");
+  assert.strictEqual(containing("Articles/single/design.html").bestVersion.path, "Articles/single/design.html", "a support note does not become the main HTML reading entry");
   assert.strictEqual(containing("Articles/single/child/unrelated.html").files.length, 1);
-  assert.strictEqual(containing("Articles/mixed/a.HTML").bestVersion.path, "Articles/mixed/a.md");
-  assert.strictEqual(containing("Articles/mixed/unmatched.htm").files.length, 1);
+  assert.strictEqual(containing("Articles/2026-12-06/a.HTML").bestVersion.path, "Articles/2026-12-06/a.md");
+  assert.strictEqual(containing("Articles/2026-12-06/unmatched.htm").files.length, 1);
   assert.strictEqual(containing("Articles/versions/preview.html").files.length, 1);
-  assert.notStrictEqual(containing("Articles/only/one.html"), containing("Articles/only/two.htm"));
+  assert.strictEqual(containing("Articles/only/one.html"), containing("Articles/only/two.htm"));
   assert.strictEqual(containing("Articles/root.html").bestVersion.path, "Articles/root.md");
   assert.strictEqual(containing("Articles/only/two.htm").bestVersion.kind, "html");
   assert.strictEqual(plugin.articleVersionLabel("article_zh.html"), "HTML");
